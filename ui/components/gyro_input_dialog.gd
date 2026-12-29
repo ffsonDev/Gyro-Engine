@@ -51,15 +51,15 @@ func setup(title: String, placeholder: String, initial := "", ok_text := "", can
 	_ok_text = ok_text
 	_cancel_text = cancel_text
 
-## FIXME: unlike title/placeholder/ok/cancel, [param initial] is assigned
-## unconditionally — calling open() with no arguments wipes the value stored
-## by setup() (home-screen rename shows an empty field because of this).
+## Per-invocation overrides: an empty argument keeps the value stored by
+## [method setup]. Clear the initial text through setup(), not through open().
 func open(title := "", placeholder := "", initial := "", ok_text := "", cancel_text := "") -> void:
 	if title != "":
 		_title_text = title
 	if placeholder != "":
 		_placeholder = placeholder
-	_initial = initial
+	if initial != "":
+		_initial = initial
 	if ok_text != "":
 		_ok_text = ok_text
 	if cancel_text != "":

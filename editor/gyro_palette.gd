@@ -479,8 +479,8 @@ func _rebuild_all_blocks(q: String) -> void:
 	if not found:
 		_empty_hint(GyroLang.t("palette_no_blocks"))
 
-## FIXME: `matched` is collected but never rendered — the favorites category
-## shows an empty list. Add the render loop (empty hint + _make_item_button).
+## Stars are resolved against both built-in palette sections and project
+## blocks/packs; the query filter is applied before rendering.
 func _rebuild_favorites(q: String) -> void:
 	var favorites := GyroFavorites.list()
 	if favorites.is_empty():
@@ -498,6 +498,11 @@ func _rebuild_favorites(q: String) -> void:
 		if not favorites.has(_fav_key(item)):
 			continue
 		matched.append(item)
+	if matched.is_empty():
+		_empty_hint(GyroLang.t("palette_no_blocks"))
+		return
+	for item in matched:
+		_list.add_child(_make_item_button(item))
 
 #endregion
 

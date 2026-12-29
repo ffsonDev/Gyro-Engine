@@ -77,8 +77,7 @@ func _init(ed: GyroBlockEditor, st: BlockEditorState, ur: UndoRedoManager, sm: S
 	_setup_asset_menu()
 	_setup_timer_menu()
 	_setup_style_menu()
-	# FIXME: _setup_prop_menu() is never called, so prop_menu stays null and
-	# open_prop_for() will crash on the GetNodeProperty property picker.
+	_setup_prop_menu()
 
 #region Style & property pickers
 

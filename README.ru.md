@@ -30,11 +30,6 @@ Gyro Engine — визуальный игровой движок для Android.
 
 Gyro Engine распространяется под лицензией [MIT](LICENSE).
 
-## Сторонние компоненты
-
-- [Godot Engine](https://godotengine.org/) — MIT.
-- [apksig](https://android.googlesource.com/platform/tools/apksig/) (build tools из Android SDK) — Apache-2.0.
-
 ## Благодарности
 
 - [Godot Engine](https://godotengine.org) — потрясающий открытый игровой движок
