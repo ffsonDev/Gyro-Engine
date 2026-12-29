@@ -1,3 +1,16 @@
+## Application shell: screen router, Android-back handler, autosave flush and
+## periodic backups.
+##
+## Owns every top-level screen (home, settings, docs, about, custom pack/block
+## editors, functions, IDE) and switches between them via [_show], which stops
+## any running play session first and plays a [ScreenTransition] between the
+## old and new screen.
+##
+## Two boot paths:
+## - editor: normal app with home screen and IDE;
+## - player: an exported build detects `res://gyro_data/project.json` in
+##   [_try_player_mode] and boots straight into a standalone [GyroEventHost],
+##   skipping the whole editor bootstrap.
 class_name GyroApp
 extends Control
 
@@ -7,17 +20,10 @@ var home_ui: HomeScreen
 const HOME_SCENE := preload("res://ui/screens/home_screen.tscn")
 var app_settings_screen: AppSettingsScreen
 const APP_SETTINGS_SCENE := preload("res://ui/screens/app_settings.tscn")
-var hub: ProjectHubScreen
-const HUB_SCENE := preload("res://ui/screens/project_hub.tscn")
-var structure: ProjectStructureScreen
-const STRUCTURE_SCENE := preload("res://ui/screens/project_structure.tscn")
-var resources: ProjectResourcesScreen
-const RESOURCES_SCENE := preload("res://ui/screens/project_resources.tscn")
 var settings_screen: ProjectSettingsScreen
 const SETTINGS_SCENE := preload("res://ui/screens/project_settings.tscn")
-var editor: GyroBlockEditor
-const EDITOR_SCENE := preload("res://editor/gyro_block_editor.tscn")
 var app_settings: GyroAppSettings
+## Standalone host for exported player builds; null in editor mode.
 var player_host: GyroEventHost = null
 var about_screen: AboutScreen
 const ABOUT_SCENE := preload("res://ui/screens/about_screen.tscn")
@@ -25,15 +31,23 @@ var doc_screen: DocScreen
 const DOC_SCENE := preload("res://ui/screens/doc_screen.tscn")
 var custom_pack_screen: CustomPackEditorScreen
 var custom_block_screen: CustomBlockEditorScreen
+## Where to return after a nested editor (block/pack/function/about) closes.
 var _block_return: Control = null
 var _about_return: Control = null
 var _backup_timer: Timer
 var function_screen: GyroFunctionScreen
+var ide: GyroEditorScreen
+var _pack_return: Control = null
+var _fn_return: Control = null
+
+#region Bootstrap
 
 func _ready() -> void:
+	# Android back is routed through _handle_back, not the default quit.
 	get_tree().quit_on_go_back = false
 	_apply_square_stretch()
 	GyroFunctions.install()
+	# Exported games never reach the editor code below.
 	if _try_player_mode():
 		return
 	GyroFunctions.load_library()
@@ -44,10 +58,13 @@ func _ready() -> void:
 	GyroLang.add_lang_changed_callback(_on_lang_changed)
 	GyroUI.init_scale(get_viewport_rect().size)
 	theme = GyroTheme.make()
+	# Re-derive scale/theme on window changes, but never fight an active
+	# play-session override (GyroDisplay owns the window then).
 	get_tree().root.size_changed.connect(func():
 		_apply_square_stretch()
-		GyroUI.init_scale(get_viewport_rect().size)
-		theme = GyroTheme.make()
+		if not GyroDisplay.is_overridden():
+			GyroUI.init_scale(get_viewport_rect().size)
+			theme = GyroTheme.make()
 	)
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var bg := ColorRect.new()
@@ -55,26 +72,25 @@ func _ready() -> void:
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(bg)
 	_build_home()
-	editor = EDITOR_SCENE.instantiate()
-	editor.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	editor.visible = false
-	add_child(editor)
+	ide = GyroEditorScreen.new()
+	ide.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	ide.visible = false
+	add_child(ide)
+	ide.close_requested.connect(func():
+		ide.stop_runtime()
+		home_ui.refresh()
+		GyroUI.set_orientation("portrait")
+		_show(home_ui)
+	)
+	ide.custom_block_requested.connect(_on_create_block)
+	ide.custom_pack_requested.connect(_on_create_pack)
+	ide.custom_import_requested.connect(_on_import_pack)
+	ide.custom_edit_block_requested.connect(_on_edit_block)
+	ide.custom_edit_pack_requested.connect(_on_edit_pack)
 	settings_screen = SETTINGS_SCENE.instantiate()
 	settings_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	settings_screen.visible = false
 	add_child(settings_screen)
-	resources = RESOURCES_SCENE.instantiate()
-	resources.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	resources.visible = false
-	add_child(resources)
-	structure = STRUCTURE_SCENE.instantiate()
-	structure.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	structure.visible = false
-	add_child(structure)
-	hub = HUB_SCENE.instantiate()
-	hub.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	hub.visible = false
-	add_child(hub)
 	app_settings_screen = APP_SETTINGS_SCENE.instantiate()
 	app_settings_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	app_settings_screen.visible = false
@@ -100,78 +116,24 @@ func _ready() -> void:
 		_show(target)
 	)
 	home_ui.open_requested.connect(_open_project)
-	hub.back_requested.connect(func():
-		hub.stop_test()
-		home_ui.refresh()
-		_show(home_ui)
-	)
-	hub.reload_requested.connect(_open_project)
-	hub.open_structure.connect(func():
-		if current_project == null:
-			return
-		structure.setup(current_project, current_project_path)
-		_show(structure)
-	)
-	hub.open_resources.connect(func():
-		if current_project == null:
-			return
-		resources.setup(current_project, current_project_path)
-		_show(resources)
-	)
-	hub.open_settings.connect(func():
-		if current_project == null:
-			return
-		settings_screen.setup(current_project, current_project_path)
-		_show(settings_screen)
-	)
-	structure.back_requested.connect(func(): _show(hub))
-	structure.open_script.connect(func(s: GyroScript):
-		editor.open_script(current_project, s, current_project_path)
-		_show(editor)
-	)
-	resources.back_requested.connect(func(): _show(hub))
-	settings_screen.back_requested.connect(func(): _show(hub))
-	editor.back_pressed.connect(func():
-		if current_project == null:
-			_show(home_ui)
-			return
-		var sid := ""
-		if editor.state.current_script != null:
-			sid = str(editor.state.current_script.get_meta("gyro_custom_block_id", ""))
-		if sid != "":
-			editor.state.custom_param_names = []
-			var cb := GyroCustomRegistry.find_block(current_project, sid)
-			var cpk := GyroCustomRegistry.find_pack_of(current_project, sid)
-			if cb != null:
-				var scr := editor.state.current_script
-				if scr != null and scr.blueprint != null and scr.blueprint.rules.size() > 0:
-					var body_rule := scr.blueprint.rules[0] as GyroEventRule
-					if body_rule != null:
-						cb.body.clear()
-						for av in body_rule.actions:
-							var aa := av as GyroAction
-							if aa != null:
-								cb.body.append(aa)
-				scr.set_meta("gyro_custom_block_id", "")
-				editor.state.custom_param_names = []
-			GyroProjectJSON.save_to_file(current_project, current_project_path)
-			_refresh_palette()
-			if _block_return != null and is_instance_valid(_block_return):
-				_show(_block_return)
-			else:
-				structure.setup(current_project, current_project_path)
-				_show(structure)
-			return
-		structure.setup(current_project, current_project_path)
-		_show(structure)
-	)
+	# Project settings now live behind the IDE burger; back returns to the IDE.
+	settings_screen.back_requested.connect(func(): _show(ide))
+	settings_screen.settings_changed.connect(_on_project_settings_changed)
+	ide.custom_body_closed.connect(_on_custom_body_closed)
 	custom_pack_screen = CustomPackEditorScreen.new()
 	custom_pack_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	custom_pack_screen.visible = false
 	add_child(custom_pack_screen)
 	custom_pack_screen.back_requested.connect(func():
 		_refresh_palette()
-		_show(editor)
+		var target := _pack_return
+		_pack_return = null
+		if target != null and is_instance_valid(target):
+			_show(target)
+		elif current_project != null:
+			_show(ide)
+		else:
+			_show(home_ui)
 	)
 	custom_pack_screen.edit_block.connect(func(b: GyroCustomBlock):
 		_block_return = custom_pack_screen
@@ -188,8 +150,7 @@ func _ready() -> void:
 		if _block_return != null:
 			_show(_block_return)
 		elif current_project != null:
-			structure.setup(current_project, current_project_path)
-			_show(structure)
+			_show(ide)
 		else:
 			_show(home_ui)
 	)
@@ -199,49 +160,47 @@ func _ready() -> void:
 	function_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	function_screen.visible = false
 	add_child(function_screen)
-	function_screen.back_requested.connect(func(): _show(editor))
-	editor.expr_editor.functions_requested.connect(func():
+	function_screen.back_requested.connect(func(): _show(ide))
+	ide.functions_requested.connect(func():
 		function_screen.setup(current_project)
 		_show(function_screen)
 	)
-	editor.menus.palette.create_block_confirmed.connect(_on_create_block)
-	editor.menus.palette.create_pack_confirmed.connect(_on_create_pack)
-	editor.menus.palette.import_requested.connect(_on_import_pack)
-	editor.menus.palette.edit_block_requested.connect(_on_edit_block)
-	editor.menus.palette.edit_pack_requested.connect(_on_edit_pack)
 	GyroUI.transition = ScreenTransition.new()
 	GyroUI.transition.setup(self)
+	# Interval backups; editors are force-flushed first so snapshots are fresh.
 	_backup_timer = Timer.new()
 	_backup_timer.wait_time = 60.0
 	_backup_timer.autostart = true
 	_backup_timer.timeout.connect(func(): _backup_now(false))
 	add_child(_backup_timer)
 
-func _backup_now(force: bool) -> void:
-	if current_project_path == "":
-		return
-	_flush_open_editors()
-	if force:
-		GyroBackups.make_backup_force(current_project_path)
-	else:
-		GyroBackups.make_backup(current_project_path)
-
-func _flush_open_editors() -> void:
-	if editor != null and editor.visible:
-		editor.flush_save()
-
-func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
-		_handle_back()
-	elif what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST:
-		_backup_now(false)
-
+## Editor UI lives on a square 480x480 expand canvas so GyroUI scale depends
+## on the smaller window side only, not on orientation.
 func _apply_square_stretch() -> void:
+	if GyroDisplay.is_overridden():
+		return
 	var win := get_window()
 	win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
 	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
 	win.content_scale_size = Vector2(480, 480)
 
+func _build_home() -> void:
+	home_ui = HOME_SCENE.instantiate()
+	home_ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(home_ui)
+	home_ui.doc_pressed.connect(func(): _show(doc_screen))
+	home_ui.settings_pressed.connect(func():
+		app_settings_screen.setup(app_settings)
+		_show(app_settings_screen)
+	)
+
+#endregion
+
+#region Player mode (exported build)
+
+## Detects a packaged game and boots only the runtime host.
+## Asset paths are rewritten into `res://gyro_data/files/` because the export
+## bundles the `.files` tree there.
 func _try_player_mode() -> bool:
 	var pj := "res://gyro_data/project.json"
 	if not FileAccess.file_exists(pj):
@@ -251,7 +210,7 @@ func _try_player_mode() -> bool:
 		return false
 	var parsed: Variant = JSON.parse_string(f.get_as_text())
 	f.close()
-	if parsed is not Dictionary:
+	if not (parsed is Dictionary):
 		return false
 	GyroFunctions.install_from_array((parsed as Dictionary).get("custom_functions", []))
 	var proj := GyroProjectJSON.dict_to_project(parsed)
@@ -270,7 +229,7 @@ func _try_player_mode() -> bool:
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(bg)
 	if proj.settings != null:
-		GyroUI.set_orientation(proj.settings.orientation)
+		GyroDisplay.apply_project(proj.settings)
 	player_host = GyroEventHost.new()
 	player_host.blueprint = merged
 	player_host.project = proj
@@ -278,16 +237,79 @@ func _try_player_mode() -> bool:
 	add_child(player_host)
 	return true
 
-func _build_home() -> void:
-	home_ui = HOME_SCENE.instantiate()
-	home_ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(home_ui)
-	home_ui.doc_pressed.connect(func(): _show(doc_screen))
-	home_ui.settings_pressed.connect(func():
-		app_settings_screen.setup(app_settings)
-		_show(app_settings_screen)
-	)
+#endregion
 
+#region Navigation & back
+
+## Single switch point: stops play sessions, hides every screen, shows the
+## target and plays the transition from the previous screen.
+func _show(node: Control) -> void:
+	if ide != null:
+		ide.stop_runtime()
+	var old_screen: Control = null
+	if home_ui.visible: old_screen = home_ui
+	elif settings_screen.visible: old_screen = settings_screen
+	elif app_settings_screen.visible: old_screen = app_settings_screen
+	elif doc_screen.visible: old_screen = doc_screen
+	elif about_screen.visible: old_screen = about_screen
+	elif custom_pack_screen.visible: old_screen = custom_pack_screen
+	elif custom_block_screen.visible: old_screen = custom_block_screen
+	elif function_screen.visible: old_screen = function_screen
+	elif ide.visible: old_screen = ide
+	home_ui.visible = false
+	settings_screen.visible = false
+	app_settings_screen.visible = false
+	doc_screen.visible = false
+	about_screen.visible = false
+	custom_pack_screen.visible = false
+	custom_block_screen.visible = false
+	function_screen.visible = false
+	ide.visible = false
+	node.visible = true
+	if GyroUI.transition != null and old_screen != null:
+		GyroUI.transition.show_screen(node, old_screen)
+
+## Ordered escape hatch, innermost layer first:
+## dialogs -> player `back` event -> IDE -> sub-screens -> functions ->
+## home -> quit.
+func _handle_back() -> void:
+	if DialogService.close_top():
+		return
+	if player_host != null:
+		if player_host.runtime.has_event("back"):
+			player_host.emit_event("back", {})
+		else:
+			get_tree().quit()
+		return
+	if ide != null and ide.visible:
+		ide.handle_back()
+		return
+	if app_settings_screen.visible:
+		_show(home_ui)
+	elif doc_screen.visible:
+		_show(home_ui)
+	elif function_screen.visible:
+		_show(ide)
+	elif home_ui.visible:
+		get_tree().quit()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		_handle_back()
+	elif what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_backup_now(false)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_cancel"):
+		_handle_back()
+		get_viewport().set_input_as_handled()
+
+#endregion
+
+#region Input & focus
+
+## Tapping anywhere outside the focused field drops focus, which hides the
+## mobile keyboard — there is no hardware Esc on phones.
 func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch and event.pressed:
 		_release_focus_outside(event.position)
@@ -302,185 +324,12 @@ func _release_focus_outside(pos: Vector2) -> void:
 		return
 	get_viewport().gui_release_focus()
 
-func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_cancel"):
-		_handle_back()
-		get_viewport().set_input_as_handled()
+#endregion
 
-func _handle_back() -> void:
-	if player_host != null:
-		if player_host.runtime.has_event("back"):
-			player_host.emit_event("back", {})
-		else:
-			get_tree().quit()
-		return
-	if editor.visible:
-		editor.editor_back()
-	elif app_settings_screen.visible:
-		_show(home_ui)
-	elif doc_screen.visible:
-		_show(home_ui)
-	elif structure.visible or resources.visible or settings_screen.visible:
-		if resources.visible and resources.is_preview_open():
-			resources.close_preview()
-			return
-		if resources.visible and resources.drag_asset != null:
-			resources.drag_asset = null
-			resources.drop_indicator.visible = false
-			return
-		if structure.visible and structure.drag_script != null:
-			structure.drag_script = null
-			structure.drop_indicator.visible = false
-			return
-		if current_project != null:
-			_show(hub)
-		else:
-			_show(home_ui)
-	elif function_screen.visible:
-		_show(editor)
-	elif hub.visible:
-		if hub.test_runner != null and hub.test_runner.is_running and hub.test_runner.host != null and hub.test_runner.host.runtime.has_event("back"):
-			hub.test_runner.host.emit_event("back", {})
-		else:
-			hub.stop_test()
-			home_ui.refresh()
-			_show(home_ui)
-	elif home_ui.visible:
-		get_tree().quit()
+#region Project open & validation
 
-func _show(node: Control) -> void:
-	if hub != null:
-		hub.stop_test()
-	if editor != null:
-		editor.stop_test()
-	var old_screen: Control = null
-	if home_ui.visible: old_screen = home_ui
-	elif hub.visible: old_screen = hub
-	elif structure.visible: old_screen = structure
-	elif resources.visible: old_screen = resources
-	elif settings_screen.visible: old_screen = settings_screen
-	elif editor.visible: old_screen = editor
-	elif app_settings_screen.visible: old_screen = app_settings_screen
-	elif doc_screen.visible: old_screen = doc_screen
-	elif about_screen.visible: old_screen = about_screen
-	elif custom_pack_screen.visible: old_screen = custom_pack_screen
-	elif custom_block_screen.visible: old_screen = custom_block_screen
-	elif function_screen.visible: old_screen = function_screen
-	home_ui.visible = false
-	hub.visible = false
-	structure.visible = false
-	resources.visible = false
-	settings_screen.visible = false
-	editor.visible = false
-	app_settings_screen.visible = false
-	doc_screen.visible = false
-	about_screen.visible = false
-	custom_pack_screen.visible = false
-	custom_block_screen.visible = false
-	function_screen.visible = false
-	node.visible = true
-	if GyroUI.transition != null and old_screen != null:
-		GyroUI.transition.show_screen(node, old_screen)
-
-func _open_custom_body(b: GyroCustomBlock) -> void:
-	if b == null or current_project == null:
-		return
-	var script := GyroScript.new()
-	script.script_name = b.block_name
-	script.set_meta("gyro_custom_block_id", b.block_id)
-	script.blueprint = GyroEventBlueprint.new()
-	var rule := GyroEventRule.new()
-	rule.event_type = "ready"
-	for av in b.body:
-		var src := av as GyroAction
-		if src == null:
-			continue
-		var copy := GyroAction.new()
-		copy.type = src.type
-		copy.data = src.data.duplicate(true)
-		copy.disabled = src.disabled
-		rule.actions.append(copy)
-	script.blueprint.rules.append(rule)
-	var params: Array = []
-	for f in b.fields:
-		params.append(str(f.get("key", "")))
-	editor.open_script(current_project, script, current_project_path, params)
-	_show(editor)
-
-func _refresh_palette() -> void:
-	if editor != null and editor.menus != null and editor.menus.palette != null:
-		editor.menus.palette.refresh()
-
-func _on_create_block(block_name: String, pack_name: String) -> void:
-	if current_project == null:
-		return
-	var b := GyroCustomBlock.new()
-	b.block_id = GyroCustomRegistry.make_unique_id(current_project, "block")
-	b.block_name = block_name
-	var pk: GyroCustomPack = null
-	if pack_name != "":
-		pk = GyroCustomRegistry.find_pack_by_name(current_project, pack_name)
-	if pk != null:
-		b.author = pk.author
-		pk.blocks.append(b)
-	else:
-		b.author = current_project.settings.app_name if current_project.settings != null else ""
-		current_project.custom_blocks.append(b)
-	GyroProjectJSON.save_to_file(current_project, current_project_path)
-	_refresh_palette()
-	_block_return = editor
-	custom_block_screen.setup(current_project, pk, b, current_project_path)
-	_show(custom_block_screen)
-
-func _on_create_pack(pack_name: String) -> void:
-	if current_project == null:
-		return
-	var pk := GyroCustomPack.new()
-	pk.pack_name = pack_name
-	pk.author = current_project.settings.app_name if current_project.settings != null else ""
-	current_project.custom_packs.append(pk)
-	GyroProjectJSON.save_to_file(current_project, current_project_path)
-	_refresh_palette()
-
-func _on_import_pack() -> void:
-	if current_project == null:
-		return
-	var on_selected := func(path: String):
-		var res := GyroCustomRegistry.import_pack(current_project, path)
-		if path.begins_with("user://imported_"):
-			DirAccess.remove_absolute(path)
-		if not bool(res.get("ok", false)):
-			GyroUI.alert(self, GyroLang.t("error"), str(res.get("report", ["?"])))
-			return
-		GyroProjectJSON.save_to_file(current_project, current_project_path)
-		_refresh_palette()
-		var report: Array = res.get("report", [])
-		if not report.is_empty():
-			GyroUI.alert(self, GyroLang.t("custom_import_pack"), "\n".join(report.map(func(x): return str(x))))
-	var on_failed := func(message: String):
-		GyroUI.alert(self, GyroLang.t("error"), message)
-	GyroFilePicker.pick_file("other", on_selected, on_failed)
-
-func _on_edit_block(block_id: String) -> void:
-	if current_project == null:
-		return
-	var b := GyroCustomRegistry.find_block(current_project, block_id)
-	if b == null:
-		return
-	var pk := GyroCustomRegistry.find_pack_of(current_project, block_id)
-	_block_return = editor
-	custom_block_screen.setup(current_project, pk, b, current_project_path)
-	_show(custom_block_screen)
-
-func _on_edit_pack(pack_name: String) -> void:
-	if current_project == null:
-		return
-	var pk := GyroCustomRegistry.find_pack_by_name(current_project, pack_name)
-	if pk == null:
-		return
-	custom_pack_screen.setup(current_project, pk, current_project_path)
-	_show(custom_pack_screen)
-
+## Loads (json or legacy tres), runs every migration, validates, wires the
+## IDE and takes the first backup of the session.
 func _open_project(path: String) -> void:
 	GyroMedia.clear_texture_cache()
 	var loaded: GyroProject = null
@@ -511,11 +360,15 @@ func _open_project(path: String) -> void:
 	if current_project.last_modified == 0.0:
 		current_project.last_modified = Time.get_unix_time_from_system()
 	GyroUI.save_resource(current_project, path)
-	hub.setup(current_project, path.get_file().get_basename(), path)
-	_show(hub)
+	ide.open_project(current_project, path)
+	_show(ide)
+	# The IDE layout is landscape-first.
+	GyroUI.set_orientation("landscape")
 	await get_tree().process_frame
 	GyroBackups.make_backup(path)
 
+## Repairs minimally-broken records so later code can rely on invariants
+## (non-empty names, existing blueprint/scene, unique asset ids).
 func _validate_project(proj: GyroProject) -> void:
 	for s in proj.scripts:
 		if s == null:
@@ -533,23 +386,139 @@ func _validate_project(proj: GyroProject) -> void:
 			a.asset_name = "asset"
 		if a.id == "":
 			a.id = "a" + str(Time.get_unix_time_from_system()) + str(randi() % 100000)
+	proj.ensure_scene()
+
+func _on_project_settings_changed() -> void:
+	if ide != null and is_instance_valid(ide):
+		ide.reload_display()
+
+#endregion
+
+#region Custom block / pack routing
+
+func _open_custom_body(b: GyroCustomBlock) -> void:
+	if b == null or current_project == null:
+		return
+	ide.open_custom_body(b)
+	_show(ide)
+
+func _on_custom_body_closed() -> void:
+	_refresh_palette()
+	if _block_return != null and is_instance_valid(_block_return):
+		_show(_block_return)
+	elif current_project != null:
+		_show(ide)
+	else:
+		_show(home_ui)
+
+func _refresh_palette() -> void:
+	if ide != null and ide.canvas != null:
+		ide.canvas.refresh_palette()
+
+func _on_create_block(block_name: String, pack_name: String) -> void:
+	if current_project == null:
+		return
+	var b := GyroCustomBlock.new()
+	b.block_id = GyroCustomRegistry.make_unique_id(current_project, "block")
+	b.block_name = block_name
+	var pk: GyroCustomPack = null
+	if pack_name != "":
+		pk = GyroCustomRegistry.find_pack_by_name(current_project, pack_name)
+	if pk != null:
+		b.author = pk.author
+		pk.blocks.append(b)
+	else:
+		b.author = current_project.settings.app_name if current_project.settings != null else ""
+		current_project.custom_blocks.append(b)
+	GyroProjectJSON.save_to_file(current_project, current_project_path)
+	_refresh_palette()
+	_block_return = ide
+	custom_block_screen.setup(current_project, pk, b, current_project_path)
+	_show(custom_block_screen)
+
+func _on_create_pack(pack_name: String) -> void:
+	if current_project == null:
+		return
+	var pk := GyroCustomPack.new()
+	pk.pack_name = pack_name
+	pk.author = current_project.settings.app_name if current_project.settings != null else ""
+	current_project.custom_packs.append(pk)
+	GyroProjectJSON.save_to_file(current_project, current_project_path)
+	_refresh_palette()
+
+## Imports a .gyropck archive; the temp picker copy is removed afterwards.
+func _on_import_pack() -> void:
+	if current_project == null:
+		return
+	var on_selected := func(path: String):
+		var res := GyroCustomRegistry.import_pack(current_project, path)
+		if path.begins_with("user://imported"):
+			DirAccess.remove_absolute(path)
+		if not bool(res.get("ok", false)):
+			GyroUI.alert(self, GyroLang.t("error"), str(res.get("report", ["?"])))
+			return
+		GyroProjectJSON.save_to_file(current_project, current_project_path)
+		_refresh_palette()
+		var report: Array = res.get("report", [])
+		if not report.is_empty():
+			GyroUI.alert(self, GyroLang.t("custom_import_pack"), "\n".join(report.map(func(x): return str(x))))
+	var on_failed := func(message: String):
+		GyroUI.alert(self, GyroLang.t("error"), message)
+	GyroFilePicker.pick_file("other", on_selected, on_failed)
+
+func _on_edit_block(block_id: String) -> void:
+	if current_project == null:
+		return
+	var b := GyroCustomRegistry.find_block(current_project, block_id)
+	if b == null:
+		return
+	var pk := GyroCustomRegistry.find_pack_of(current_project, block_id)
+	_block_return = ide
+	custom_block_screen.setup(current_project, pk, b, current_project_path)
+	_show(custom_block_screen)
+
+func _on_edit_pack(pack_name: String) -> void:
+	if current_project == null:
+		return
+	var pk := GyroCustomRegistry.find_pack_by_name(current_project, pack_name)
+	if pk == null:
+		return
+	custom_pack_screen.setup(current_project, pk, current_project_path)
+	_show(custom_pack_screen)
+
+#endregion
+
+#region Backups & flushing
+
+func _backup_now(force: bool) -> void:
+	if current_project_path == "":
+		return
+	_flush_open_editors()
+	if force:
+		GyroBackups.make_backup_force(current_project_path)
+	else:
+		GyroBackups.make_backup(current_project_path)
+
+func _flush_open_editors() -> void:
+	if ide != null and ide.visible:
+		ide.flush()
+
+#endregion
+
+#region Language
 
 func _on_lang_changed() -> void:
 	if home_ui != null:
 		home_ui.apply_lang()
-	if hub != null:
-		hub.apply_lang()
-	if structure != null:
-		structure.apply_lang()
-	if resources != null:
-		resources.apply_lang()
 	if settings_screen != null:
 		settings_screen.apply_lang()
 	if app_settings_screen != null:
 		app_settings_screen.apply_lang()
-	if editor != null:
-		editor.apply_lang()
 	if doc_screen != null:
 		doc_screen.apply_lang()
 	if function_screen != null:
 		function_screen.apply_lang()
+	if ide != null:
+		ide.apply_lang()
+
+#endregion

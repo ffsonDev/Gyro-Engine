@@ -248,7 +248,6 @@ func _open_expr_editor() -> void:
 	var names: Array = []
 	if project != null:
 		names = project.merge_blueprints().variables.keys()
-	_expr_editor.open(_expr_edit.text, names, _param_names())
 
 func _save_current() -> void:
 	var fname := _name_edit.text.strip_edges()

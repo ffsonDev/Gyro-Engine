@@ -1,3 +1,14 @@
+## Built-in documentation: a guide mode (chapters/sections from JSON rendered
+## through a tiny markdown-like pipeline) and a reference mode (glossary).
+##
+## Rendering is two-stage on purpose: [_render_section] serializes a section
+## into markdown-ish text (with `%%BLOCK_EXAMPLE%%` placeholders), then
+## [_render_content] parses it back into widgets. That keeps paragraph/code/
+## link/note handling in one place and lets block examples be interleaved.
+##
+## The sidebar is a drawer over a dim layer; breadcrumbs mirror the current
+## chapter/section. [method open_section_by_block_type] maps every block type
+## to its guide section so "Doc" from a block menu lands on the right page.
 class_name DocScreen
 extends Control
 
@@ -13,6 +24,7 @@ var sidebar_vbox: VBoxContainer
 var content_vbox: VBoxContainer
 var breadcrumbs: HBoxContainer
 var sidebar_visible := false
+## Copy buttons of rendered code blocks (kept for lang refresh/cleanup).
 var _code_buttons: Array = []
 var _mode := "guide"
 var _mode_buttons: Array = []
@@ -21,6 +33,8 @@ var _ref_category := ""
 
 const GUIDE_PATH := "res://docs/doc_guide.json"
 const GLOSSARY_PATH := "res://docs/doc_glossary.json"
+
+#region Setup & mode switcher
 
 func _ready() -> void:
 	%Title.add_theme_font_size_override("font_size", GyroUI.fs(28))
@@ -52,6 +66,7 @@ func _animate_in() -> void:
 	var tw := create_tween()
 	tw.tween_property(self, "modulate:a", 1.0, DesignTokens.ANIM_NORMAL).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
+## Guide/reference toggle, inserted above the content scroll.
 func _build_mode_switcher() -> void:
 	var bar := HBoxContainer.new()
 	bar.name = "ModeBar"
@@ -87,6 +102,7 @@ func _update_mode_buttons() -> void:
 		btn.add_theme_stylebox_override("pressed", pressed)
 		btn.add_theme_color_override("font_color", DesignTokens.COLOR_TEXT_PRIMARY if selected else DesignTokens.COLOR_TEXT_MUTED)
 
+## Reference mode hides the sidebar (the glossary is a flat list).
 func _switch_mode(mode: String) -> void:
 	if _mode == mode:
 		return
@@ -99,11 +115,15 @@ func _switch_mode(mode: String) -> void:
 				var sd := _find_section(current_section_id)
 				if not sd.is_empty():
 					_render_content(sd)
-			else:
-				open_section("ch1_intro")
+				else:
+					open_section("ch1_intro")
 		"reference":
 			%MenuButton.visible = false
 			_render_reference()
+
+#endregion
+
+#region Data & lang
 
 func _load_data() -> void:
 	if FileAccess.file_exists(GUIDE_PATH):
@@ -140,6 +160,11 @@ func apply_lang() -> void:
 	elif _mode == "reference":
 		_render_reference()
 
+#endregion
+
+#region Sidebar & breadcrumbs
+
+## Chapter categories with filtered section buttons; empty chapters vanish.
 func _build_sidebar(filter: String = "") -> void:
 	GyroUI.clear_children(sidebar_vbox)
 	if _mode != "guide":
@@ -192,28 +217,6 @@ func _build_sidebar(filter: String = "") -> void:
 			sidebar_vbox.add_child(btn)
 		_spacer(12)
 
-func open_section(section_id: String) -> void:
-	current_section_id = section_id
-	var section_data := _find_section(section_id)
-	if section_data.is_empty():
-		return
-	current_category_id = str(section_data.get("chapter_title_key", ""))
-	_build_sidebar("")
-	_update_breadcrumbs()
-	_render_content(section_data)
-	%ContentScroll.scroll_vertical = 0
-
-func _find_section(section_id: String) -> Dictionary:
-	for chapter in guide_data.get("chapters", []):
-		var ch: Dictionary = chapter
-		for sec in ch.get("sections", []):
-			var s: Dictionary = sec
-			if str(s.get("id", "")) == section_id:
-				var result := s.duplicate()
-				result["chapter_title_key"] = ch.get("title_key", "")
-				return result
-	return {}
-
 func _update_breadcrumbs() -> void:
 	GyroUI.clear_children(breadcrumbs)
 	if _mode != "guide":
@@ -241,6 +244,39 @@ func _update_breadcrumbs() -> void:
 			sec_btn.add_theme_font_size_override("font_size", GyroUI.fs(14))
 			breadcrumbs.add_child(sec_btn)
 
+func _toggle_sidebar() -> void:
+	sidebar_visible = not sidebar_visible
+	%SidebarLayer.visible = sidebar_visible
+
+#endregion
+
+#region Guide rendering
+
+func open_section(section_id: String) -> void:
+	current_section_id = section_id
+	var section_data := _find_section(section_id)
+	if section_data.is_empty():
+		return
+	current_category_id = str(section_data.get("chapter_title_key", ""))
+	_build_sidebar("")
+	_update_breadcrumbs()
+	_render_content(section_data)
+	%ContentScroll.scroll_vertical = 0
+
+## Sections carry their chapter title key for the breadcrumbs.
+func _find_section(section_id: String) -> Dictionary:
+	for chapter in guide_data.get("chapters", []):
+		var ch: Dictionary = chapter
+		for sec in ch.get("sections", []):
+			var s: Dictionary = sec
+			if str(s.get("id", "")) == section_id:
+				var result := s.duplicate()
+				result["chapter_title_key"] = ch.get("title_key", "")
+				return result
+	return {}
+
+## Serializes a section into markdown-like text.
+## `%%BLOCK_EXAMPLE%%` marks where a fake block stack must be inserted.
 func _render_section(section: Dictionary) -> String:
 	var md := ""
 	var keys: Array = section.get("content_keys", [])
@@ -261,7 +297,7 @@ func _render_section(section: Dictionary) -> String:
 				var label := ""
 				if label_key != "":
 					label = GyroLang.t(label_key) + ": "
-				md += "> " + label + GyroLang.t(str(item.get("key", ""))) + "\n"
+				md += " > " + label + GyroLang.t(str(item.get("key", ""))) + "\n"
 			"list":
 				var items: Array = item.get("items", [])
 				for list_key in items:
@@ -283,6 +319,8 @@ func _render_section(section: Dictionary) -> String:
 				md += "[link=" + target_id + "]" + link_text + "[/link]\n"
 	return md
 
+## Parses the serialized text back into widgets, consuming the block-example
+## queue in document order.
 func _render_content(section_data: Dictionary) -> void:
 	GyroUI.clear_children(content_vbox)
 	_code_buttons.clear()
@@ -349,7 +387,7 @@ func _render_content(section_data: Dictionary) -> void:
 				_add_paragraph(current_paragraph)
 				current_paragraph = ""
 			_add_header(stripped.substr(4), 3)
-		elif stripped.begins_with("> "):
+		elif stripped.begins_with(" > "):
 			if current_paragraph != "":
 				_add_paragraph(current_paragraph)
 				current_paragraph = ""
@@ -373,63 +411,9 @@ func _render_content(section_data: Dictionary) -> void:
 		_add_block_example(block_queue[block_idx])
 		block_idx += 1
 
-func _render_reference() -> void:
-	GyroUI.clear_children(content_vbox)
-	GyroUI.clear_children(breadcrumbs)
-	_code_buttons.clear()
-	var header := Label.new()
-	header.text = GyroLang.t("doc_mode_reference")
-	header.add_theme_font_size_override("font_size", GyroUI.fs(24))
-	header.add_theme_color_override("font_color", Color(0.95, 0.95, 0.95))
-	content_vbox.add_child(header)
-	_spacer(12)
-	var terms: Array = glossary_data.get("terms", [])
-	for t in terms:
-		var td: Dictionary = t
-		var term := GyroLang.t(str(td.get("term_key", "")))
-		var def := GyroLang.t(str(td.get("def_key", "")))
-		var see: String = str(td.get("see", ""))
-		var panel := PanelContainer.new()
-		var style := StyleBoxFlat.new()
-		style.bg_color = Color(0.1, 0.11, 0.14)
-		style.set_corner_radius_all(10)
-		style.content_margin_left = 14
-		style.content_margin_right = 14
-		style.content_margin_top = 10
-		style.content_margin_bottom = 10
-		panel.add_theme_stylebox_override("panel", style)
-		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		content_vbox.add_child(panel)
-		var vbox := VBoxContainer.new()
-		vbox.add_theme_constant_override("separation", 4)
-		panel.add_child(vbox)
-		var term_label := Label.new()
-		term_label.text = term
-		term_label.add_theme_font_size_override("font_size", GyroUI.fs(17))
-		term_label.add_theme_color_override("font_color", Color(0.9, 0.92, 0.95))
-		vbox.add_child(term_label)
-		var def_label := Label.new()
-		def_label.text = def
-		def_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		def_label.add_theme_font_size_override("font_size", GyroUI.fs(14))
-		def_label.add_theme_color_override("font_color", Color(0.72, 0.74, 0.78))
-		vbox.add_child(def_label)
-		if see != "":
-			var target := _find_section(see)
-			if not target.is_empty():
-				var target_title := GyroLang.t(str(target.get("title_key", "")))
-				var see_btn := Button.new()
-				see_btn.text = "→ " + GyroLang.t("doc_see_also") + " " + target_title
-				see_btn.flat = true
-				see_btn.add_theme_color_override("font_color", Color(0.4, 0.7, 0.95))
-				see_btn.add_theme_font_size_override("font_size", GyroUI.fs(13))
-				see_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-				see_btn.pressed.connect(func():
-					_switch_mode("guide")
-					open_section(see)
-				)
-				vbox.add_child(see_btn)
-		_spacer(8)
+#endregion
+
+#region Content widgets
 
 func _add_header(text: String, level: int) -> void:
 	var label := Label.new()
@@ -452,6 +436,8 @@ func _add_paragraph(text: String) -> void:
 	content_vbox.add_child(label)
 	_spacer(6)
 
+## Callout boxes; the leading keyword picks colour/title and is stripped.
+## The substr offsets are exactly the prefix lengths ("Совет: " = 7, "Tip: " = 5, …).
 func _add_note(text: String) -> void:
 	var note_color := Color(0.4, 0.7, 0.95)
 	var note_title := GyroLang.t("doc_note")
@@ -516,6 +502,7 @@ func _add_bullet(text: String) -> void:
 	content_vbox.add_child(row)
 	_spacer(4)
 
+## Code panel with a copy-to-clipboard button that flashes white on success.
 func _add_code_block(code: String) -> void:
 	var panel := PanelContainer.new()
 	var style := StyleBoxFlat.new()
@@ -557,6 +544,9 @@ func _add_code_block(code: String) -> void:
 	content_vbox.add_child(panel)
 	_spacer(6)
 
+## Fake block stack: same colours/rounding as the real editor so examples
+## read like screenshots. Consecutive rows share edges (only the last keeps
+## bottom rounding).
 func _add_block_example(blocks_data: Array) -> void:
 	var wrapper := VBoxContainer.new()
 	wrapper.add_theme_constant_override("separation", 2)
@@ -618,7 +608,7 @@ func _add_block_example(blocks_data: Array) -> void:
 			fval.add_theme_font_size_override("font_size", GyroUI.fs(11))
 			fval.add_theme_color_override("font_color", Color(1, 1, 1, 0.9))
 			frow.add_child(fval)
-	_spacer(6)
+		_spacer(6)
 
 func _block_color(kind: String, type: String) -> Color:
 	if kind == "event":
@@ -652,18 +642,82 @@ func _add_link(text: String) -> void:
 	content_vbox.add_child(btn)
 	_spacer(4)
 
-func _toggle_sidebar() -> void:
-	sidebar_visible = not sidebar_visible
-	%SidebarLayer.visible = sidebar_visible
-
 func _spacer(size: int) -> void:
 	var spacer := Control.new()
 	spacer.custom_minimum_size = Vector2(0, size)
 	content_vbox.add_child(spacer)
 
+#endregion
+
+#region Reference mode
+
+## Glossary cards; `see` links jump back into the guide.
+func _render_reference() -> void:
+	GyroUI.clear_children(content_vbox)
+	GyroUI.clear_children(breadcrumbs)
+	_code_buttons.clear()
+	var header := Label.new()
+	header.text = GyroLang.t("doc_mode_reference")
+	header.add_theme_font_size_override("font_size", GyroUI.fs(24))
+	header.add_theme_color_override("font_color", Color(0.95, 0.95, 0.95))
+	content_vbox.add_child(header)
+	_spacer(12)
+	var terms: Array = glossary_data.get("terms", [])
+	for t in terms:
+		var td: Dictionary = t
+		var term := GyroLang.t(str(td.get("term_key", "")))
+		var def := GyroLang.t(str(td.get("def_key", "")))
+		var see: String = str(td.get("see", ""))
+		var panel := PanelContainer.new()
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color(0.1, 0.11, 0.14)
+		style.set_corner_radius_all(10)
+		style.content_margin_left = 14
+		style.content_margin_right = 14
+		style.content_margin_top = 10
+		style.content_margin_bottom = 10
+		panel.add_theme_stylebox_override("panel", style)
+		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		content_vbox.add_child(panel)
+		var vbox := VBoxContainer.new()
+		vbox.add_theme_constant_override("separation", 4)
+		panel.add_child(vbox)
+		var term_label := Label.new()
+		term_label.text = term
+		term_label.add_theme_font_size_override("font_size", GyroUI.fs(17))
+		term_label.add_theme_color_override("font_color", Color(0.9, 0.92, 0.95))
+		vbox.add_child(term_label)
+		var def_label := Label.new()
+		def_label.text = def
+		def_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		def_label.add_theme_font_size_override("font_size", GyroUI.fs(14))
+		def_label.add_theme_color_override("font_color", Color(0.72, 0.74, 0.78))
+		vbox.add_child(def_label)
+		if see != "":
+			var target := _find_section(see)
+			if not target.is_empty():
+				var target_title := GyroLang.t(str(target.get("title_key", "")))
+				var see_btn := Button.new()
+				see_btn.text = "→ " + GyroLang.t("doc_see_also") + " " + target_title
+				see_btn.flat = true
+				see_btn.add_theme_color_override("font_color", Color(0.4, 0.7, 0.95))
+				see_btn.add_theme_font_size_override("font_size", GyroUI.fs(13))
+				see_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+				see_btn.pressed.connect(func():
+					_switch_mode("guide")
+					open_section(see)
+				)
+				vbox.add_child(see_btn)
+		_spacer(8)
+
+#endregion
+
+#region Block-type -> section mapping
+
+## Used by the block context menu ("Doc") and by help buttons elsewhere.
 func open_section_by_block_type(block_type: String) -> void:
 	var mapping := {
-		"MoveNode": "ch3_objects", "SetNodeProperty": "ch3_objects", "SetSize": "ch3_objects",
+		"MoveNode": "ch3_objects", "SetNodeProperty": "ch3_objects", "GetNodeProperty": "ch3_objects", "SetSize": "ch3_objects",
 		"SetText": "ch3_objects", "CreateObject": "ch3_objects", "DeleteObject": "ch3_objects",
 		"SetVisible": "ch3_objects", "SetOpacity": "ch3_objects", "SetRotation": "ch3_transforms",
 		"SetScale": "ch3_transforms", "ChangeLayer": "ch3_objects", "SetFontSize": "ch3_styles",
@@ -682,6 +736,8 @@ func open_section_by_block_type(block_type: String) -> void:
 		"SetSolid": "ch4_physics", "SetSensor": "ch4_physics",
 		"SetPhysicsPaused": "ch4_physics", "SetGlobalGravity": "ch4_physics",
 		"PlaySound": "ch5_sound", "StopSound": "ch5_sound", "SetSoundVolume": "ch5_sound",
+		"MediaPlay": "ch5_sound", "MediaStop": "ch5_sound",
+		"SetNodeStyle": "ch3_styles",
 		"TweenPosition": "ch3_tweens", "TweenScale": "ch3_tweens",
 		"TweenRotation": "ch3_tweens", "TweenOpacity": "ch3_tweens", "StopTween": "ch3_tweens",
 		"SetCameraPosition": "ch5_camera", "CameraFollow": "ch5_camera", "SetParallax": "ch5_camera",
@@ -705,9 +761,11 @@ func open_section_by_block_type(block_type: String) -> void:
 		"If": "ch2_conditions", "Repeat": "ch2_conditions", "Wait": "ch2_actions",
 		"Always": "ch2_conditions", "VariableEquals": "ch2_conditions",
 		"VariableGreaterThan": "ch2_conditions", "PayloadEquals": "ch2_conditions",
-		"PayloadGreaterThan": "ch2_conditions"
+		"PayloadGreaterThan": "ch2_conditions",
 	}
 	var section_id = mapping.get(block_type, "")
 	if section_id != "":
 		_switch_mode("guide")
 		open_section(section_id)
+
+#endregion

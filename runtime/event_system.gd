@@ -1,10 +1,18 @@
+## Rule indexer and event dispatcher.
+##
+## Rules are bucketed by fire name at [method setup]; emitting an event runs
+## every matching rule (filter + conditions) in its own [GyroSequence].
+## Safety nets: recursion depth limit and a single `tap` per frame (touch and
+## mouse can both produce one).
 class_name EventSystem
 extends GyroSystem
 
+## event name -> Array[GyroEventRule]
 var _rules_by_event := {}
 var emit_depth := 0
 var max_emit_depth := 32
 var _logger := GyroLogger.get_instance()
+## Process-frame stamp used to deduplicate `tap`.
 var _tap_last_frame := -1
 
 func setup() -> void:
@@ -14,6 +22,8 @@ func _log(msg: String) -> void:
 	_logger.log_info(msg)
 	if OS.is_debug_build():
 		print(msg)
+
+#region Index & emit
 
 func _rebuild_index() -> void:
 	_rules_by_event.clear()
@@ -31,6 +41,8 @@ func _rebuild_index() -> void:
 func has_event(event_name: String) -> bool:
 	return _rules_by_event.has(event_name)
 
+## Fires an event: filter -> conditions -> sequence per rule.
+## Depth guard turns runaway EmitEvent chains into a logged error.
 func emit_event(event_name: String, payload: Dictionary) -> void:
 	if runtime == null or runtime._shutdown or runtime.blueprint == null:
 		return
@@ -54,6 +66,12 @@ func emit_event(event_name: String, payload: Dictionary) -> void:
 			runtime.start_sequence(rule.actions, payload)
 	emit_depth -= 1
 
+#endregion
+
+#region Filters & conditions
+
+## Per-event name filtering: timers/widgets match by `name`, touches by
+## `node`, collisions match either side of the pair.
 func _filter_matches(rule: GyroEventRule, event_name: String, payload: Dictionary) -> bool:
 	var f := str(rule.event_filter).strip_edges()
 	if f == "":
@@ -67,6 +85,7 @@ func _filter_matches(rule: GyroEventRule, event_name: String, payload: Dictionar
 			return str(payload.get("a", "")) == f or str(payload.get("b", "")) == f
 	return true
 
+## All conditions act as logical AND; disabled ones are skipped.
 func _check_conditions(conditions: Array, payload: Dictionary) -> bool:
 	for condition_value in conditions:
 		var condition := condition_value as GyroCondition
@@ -83,6 +102,8 @@ func _check_condition(condition: GyroCondition, payload: Dictionary) -> bool:
 		"VariableEquals":
 			var variable_name := str(condition.data.get("name", ""))
 			var expected = condition.data.get("value", null)
+			# FIXME: `expected` is compared as-is; `$var.*` references are not
+			# resolved here yet (tracked as skipped test P1).
 			return _values_equal(runtime.variables.get(variable_name, null), expected)
 		"VariableGreaterThan":
 			var variable_name := str(condition.data.get("name", ""))
@@ -98,6 +119,7 @@ func _check_condition(condition: GyroCondition, payload: Dictionary) -> bool:
 			return runtime._to_float(payload.get(key, 0.0)) > expected
 	return false
 
+## Loose equality: same-type compare first, then string form, then numeric.
 func _values_equal(a: Variant, b: Variant) -> bool:
 	if a == null and b == null:
 		return true
@@ -109,6 +131,13 @@ func _values_equal(a: Variant, b: Variant) -> bool:
 		return str(a) == str(b)
 	return runtime._to_float(a) == runtime._to_float(b)
 
+#endregion
+
+#region Flow execution
+
+## Synchronous runner for nested blocks (used by If/Repeat outside a
+## coroutine). Blocking children degrade here: see the FIXME on
+## Wait/WaitUntil in [GyroEventRuntime.execute_action].
 func _execute_flow_blocks(action: GyroAction, payload: Dictionary) -> void:
 	var blocks = action.data.get("blocks", [])
 	if not (blocks is Array):
@@ -124,3 +153,5 @@ func _execute_flow_blocks(action: GyroAction, payload: Dictionary) -> void:
 		if child.disabled:
 			continue
 		runtime.execute_action(child, payload)
+
+#endregion

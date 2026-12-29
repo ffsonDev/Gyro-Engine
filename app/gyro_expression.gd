@@ -1,17 +1,40 @@
+## Tiny expression language used by block fields, conditions and custom
+## functions.
+##
+## Grammar (precedence low→high): or → and → comparison → add/sub →
+## mul/div/mod → unary → primary. Supports numbers, single/double-quoted
+## strings, `$var.x` / `$payload.x` / `$param.x` references, boolean literals
+## and words (`and`, `or`, `not`, `true`, `false`), and function calls.
+##
+## Evaluation is safe by construction: division/modulo by zero yield 0,
+## missing variables yield 0 (or null for `$param`), unknown functions fail
+## the whole expression. Parsed ASTs are cached per source text; permanently
+## failing texts go into a fail-cache so bad input is parsed at most once.
+##
+## [method try_eval] pushes a context frame so [GyroFunctions] bodies can read
+## the caller's variables/payload/extra functions.
 class_name GyroExpression
 extends RefCounted
 
 const MAX_CACHE := 500
 const MAX_FAIL_CACHE := 500
 
+## source text -> AST dictionary.
 static var _ast_cache := {}
+## source texts known to be invalid.
 static var _fail_cache := {}
+## Hook installed by GyroFunctions.install() for user-defined functions.
 static var custom_fn: Callable
+## Stack of evaluation contexts (vars/payload/extra) for nested calls.
 static var _ctx_stack: Array = []
 
+#region Public API
+
+## Context of the innermost running evaluation; empty outside one.
 static func current_context() -> Dictionary:
 	return _ctx_stack.back() if not _ctx_stack.is_empty() else {}
 
+## Parse-only validation (used by the function editor).
 static func is_valid_syntax(text: String) -> bool:
 	if text.strip_edges() == "":
 		return false
@@ -24,11 +47,17 @@ static func is_valid_syntax(text: String) -> bool:
 	var ast = p.parse_or()
 	return p.ok and p.ti >= p.toks.size() and not ast.is_empty()
 
+## Evaluates [param text]; appends the result to [param out] and returns true
+## on success. Wraps the evaluation in a context frame.
 static func try_eval(text: String, vars: Dictionary, payload: Dictionary, extra: Callable, out: Array, params: Dictionary = {}) -> bool:
 	_ctx_stack.append({"vars": vars, "payload": payload, "extra": extra})
 	var ok := _try_eval_inner(text, vars, payload, extra, out, params)
 	_ctx_stack.pop_back()
 	return ok
+
+#endregion
+
+#region Evaluation & caches
 
 static func _try_eval_inner(text: String, vars: Dictionary, payload: Dictionary, extra: Callable, out: Array, params: Dictionary = {}) -> bool:
 	if _fail_cache.has(text):
@@ -39,11 +68,11 @@ static func _try_eval_inner(text: String, vars: Dictionary, payload: Dictionary,
 		var val = _eval_node(ast, vars, payload, extra, params, err)
 		if not err.is_empty():
 			return false
+		# Whole floats display/compare as ints (3.0 -> 3).
 		if val is float and val == floorf(val):
 			val = int(val)
 		out.append(val)
 		return true
-
 	var p := _Parser.new()
 	p.src = text
 	p.vars = vars
@@ -55,12 +84,11 @@ static func _try_eval_inner(text: String, vars: Dictionary, payload: Dictionary,
 	if p.toks.is_empty():
 		_mark_fail(text)
 		return false
-		
 	var ast = p.parse_or()
 	if not p.ok or p.ti < p.toks.size():
 		_mark_fail(text)
 		return false
-
+	# Evict half the cache when full (cheap, order-agnostic).
 	if _ast_cache.size() >= MAX_CACHE:
 		var keys_to_remove := _ast_cache.keys()
 		keys_to_remove.resize(MAX_CACHE / 2)
@@ -76,6 +104,12 @@ static func _try_eval_inner(text: String, vars: Dictionary, payload: Dictionary,
 	out.append(val)
 	return true
 
+static func _mark_fail(text: String) -> void:
+	if _fail_cache.size() >= MAX_FAIL_CACHE:
+		_fail_cache.clear()
+	_fail_cache[text] = true
+
+## AST walker. Node kinds: lit / var / pay / param / bin / un / call.
 static func _eval_node(node: Variant, vars: Dictionary, payload: Dictionary, extra: Callable, params: Dictionary = {}, err: Array = []) -> Variant:
 	if node is Dictionary:
 		var n: Dictionary = node
@@ -120,6 +154,8 @@ static func _eval_bin(op: String, a: Variant, b: Variant) -> Variant:
 		"||": return _truthy(a) or _truthy(b)
 	return false
 
+## Builtin table first, then the host's extra functions (screen/pointer/object
+## probes), then user functions. An unresolved name records an error.
 static func _call(name: String, args: Array, extra: Callable, err: Array = []) -> Variant:
 	match name:
 		"min": return minf(_num(_at(args, 0)), _num(_at(args, 1))) if args.size() >= 2 else 0.0
@@ -145,6 +181,7 @@ static func _call(name: String, args: Array, extra: Callable, err: Array = []) -
 			if args.size() >= 5:
 				var a1 := _num(_at(args, 1))
 				var a2 := _num(_at(args, 2))
+				# Degenerate source range collapses to the target start.
 				if a1 == a2:
 					return _num(_at(args, 3))
 				var t := clampf((_num(_at(args, 0)) - a1) / (a2 - a1), 0.0, 1.0)
@@ -175,10 +212,9 @@ static func _call(name: String, args: Array, extra: Callable, err: Array = []) -
 	err.append(true)
 	return null
 
-static func _mark_fail(text: String) -> void:
-	if _fail_cache.size() >= MAX_FAIL_CACHE:
-		_fail_cache.clear()
-	_fail_cache[text] = true
+#endregion
+
+#region Value coercion
 
 static func _at(a: Array, i: int) -> Variant:
 	if i < a.size(): return a[i]
@@ -197,6 +233,7 @@ static func _truthy(v: Variant) -> bool:
 	if v is String: return str(v) != ""
 	return v != null
 
+## `+` concatenates when either side is a string, otherwise adds numerically.
 static func _add(a: Variant, b: Variant) -> Variant:
 	if a is String or b is String: return _to_text(a) + _to_text(b)
 	return _num(a) + _num(b)
@@ -209,6 +246,8 @@ static func _to_text(v: Variant) -> String:
 	if v == null: return ""
 	return str(v)
 
+## Mixed string/number comparisons use string ordering when either side is a
+## string, numeric ordering otherwise.
 static func _cmp(op: String, a: Variant, b: Variant) -> Variant:
 	var use_str := (a is String) or (b is String)
 	if use_str:
@@ -233,11 +272,17 @@ static func _cmp(op: String, a: Variant, b: Variant) -> Variant:
 		">=": return x >= y
 	return false
 
+#endregion
+
+#region Parser
+
 class Token:
 	var kind := ""
 	var text := ""
 	var num := 0.0
 
+## Recursive-descent parser. Depth is bounded by [_enter]/[_leave] so deeply
+## nested parentheses cannot blow the stack; source length is capped too.
 class _Parser:
 	var src := ""
 	var toks: Array = []
@@ -271,6 +316,7 @@ class _Parser:
 			if c == " " or c == "\t" or c == "\n":
 				i += 1
 				continue
+			# Numbers, including a leading dot (.5).
 			if _is_digit(c) or (c == "." and i + 1 < n and _is_digit(src[i + 1])):
 				var j := i
 				while j < n and (_is_digit(src[j]) or src[j] == "."):
@@ -281,6 +327,7 @@ class _Parser:
 				toks.append(t)
 				i = j
 				continue
+			# $var.x / $payload.x / $param.x references.
 			if c == "$":
 				i += 1
 				var start := i
@@ -301,6 +348,7 @@ class _Parser:
 					toks.append(t)
 					continue
 				return false
+			# Quoted strings; an unterminated quote is a hard error.
 			if c == "\"" or c == "'":
 				var j := i + 1
 				while j < n and src[j] != c:
@@ -339,6 +387,7 @@ class _Parser:
 			return false
 		return true
 
+	## Identifiers allow non-ASCII starts so localized names can be referenced.
 	func _is_digit(c: String) -> bool: return c >= "0" and c <= "9"
 	func _is_ident_start(c: String) -> bool: return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_" or c.unicode_at(0) > 127
 	func _is_ident_char(c: String) -> bool: return _is_ident_start(c) or _is_digit(c)
@@ -347,6 +396,7 @@ class _Parser:
 		if ti < toks.size(): return toks[ti] as Token
 		return null
 
+	## Consumes the operator when it matches.
 	func peek_op(op: String) -> bool:
 		var t := _cur()
 		if t != null and t.kind == "op" and t.text == op:
@@ -429,6 +479,8 @@ class _Parser:
 		_leave()
 		return v
 
+	## Literals, references, parenthesised groups and calls. A bare identifier
+	## with no parentheses is treated as a zero-arg call (e.g. `time`).
 	func parse_primary() -> Dictionary:
 		var t := _cur()
 		if t == null:
@@ -474,3 +526,5 @@ class _Parser:
 			return {"t": "call", "n": name, "args": []}
 		ok = false
 		return {}
+
+#endregion

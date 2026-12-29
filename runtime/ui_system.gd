@@ -1,5 +1,11 @@
+## System-level actions: logging, toasts, background color, orientation,
+## clipboard, external URLs, app quit and RNG seeding.
+##
+## Everything here talks to the OS/engine rather than to scene objects.
 class_name UISystem
 extends GyroSystem
+
+#region Dispatch
 
 func execute(action: GyroAction, payload: Dictionary) -> void:
 	match action.type:
@@ -23,8 +29,15 @@ func execute(action: GyroAction, payload: Dictionary) -> void:
 			if host != null and host.is_inside_tree():
 				host.get_tree().quit()
 		"RandomSeed":
+			# Seeds the global RNG: rand()/randi() in expressions become reproducible.
 			seed(int(runtime._to_float(runtime._resolve_value(action.data.get("seed", 0), payload))))
 
+#endregion
+
+#region Toast
+
+## Ephemeral notification panel: fades in, lives 2 seconds, fades out and
+## frees itself. Stacked toasts simply overlap — by design.
 func _action_toast(action: GyroAction, payload: Dictionary) -> void:
 	if host == null or not host.is_inside_tree():
 		return
@@ -45,6 +58,7 @@ func _action_toast(action: GyroAction, payload: Dictionary) -> void:
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	host.add_child(panel)
 	panel.size = panel.get_combined_minimum_size()
+	# Bottom-centered, above the mobile gesture/navigation area.
 	panel.position = Vector2((host.size.x - panel.size.x) * 0.5, host.size.y - panel.size.y - GyroUI.sz(90))
 	panel.modulate.a = 0.0
 	var tw := host.create_tween()
@@ -53,6 +67,12 @@ func _action_toast(action: GyroAction, payload: Dictionary) -> void:
 	tw.tween_property(panel, "modulate:a", 0.0, 0.3)
 	tw.tween_callback(panel.queue_free)
 
+#endregion
+
+#region Background
+
+## Lazily creates the GyroBackground color rect and keeps it at child index 0
+## so Stage / StageUI always draw above it.
 func _action_set_background_color(action: GyroAction, payload: Dictionary) -> void:
 	if host == null:
 		return
@@ -68,6 +88,10 @@ func _action_set_background_color(action: GyroAction, payload: Dictionary) -> vo
 		host.move_child(bg, 0)
 	bg.color = color
 
+#endregion
+
+#region Clipboard
+
 func _action_clipboard(action: GyroAction, payload: Dictionary) -> void:
 	if str(action.data.get("mode", "set")) == "get":
 		var variable_name := str(action.data.get("variable", ""))
@@ -75,3 +99,5 @@ func _action_clipboard(action: GyroAction, payload: Dictionary) -> void:
 			runtime.variables[variable_name] = DisplayServer.clipboard_get()
 	else:
 		DisplayServer.clipboard_set(str(runtime._resolve_value(action.data.get("text", ""), payload)))
+
+#endregion

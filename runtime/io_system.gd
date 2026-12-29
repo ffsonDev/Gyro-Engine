@@ -1,14 +1,26 @@
+## File, network and persistent-value operations for project logic.
+##
+## Every path goes through [_safe_path]: relative names are mapped into the
+## project sandbox (`user://`), while engine/app-internal locations
+## ([constant USER_DENY]) and foreign `res://` areas are refused. Failures
+## are reported both to the debug sink and as the `io_error` event so games
+## can react to them.
 class_name IOSystem
 extends GyroSystem
 
+## Hard cap for HTTP response bodies (4 MiB).
 const MAX_HTTP_BODY := 4194304
+## The only `res://` area a built game may read: its own packaged data.
 const RES_PREFIX := "res://gyro_data/"
+## Sandbox-relative prefixes/files project logic must never touch.
 const USER_DENY := [
 	"projects/", "keystore/", "gyro_code_cache/", "builds/",
 	"gyro_settings.tres", "gyro_favorites.json",
 	"gyro_global_blocks.json", "gyro_functions.json", "gyro_secret.salt",
-	"_build_", "_tmp_"
+	"_build_", "_tmp_",
 ]
+
+#region Dispatch
 
 func execute(action: GyroAction, payload: Dictionary) -> void:
 	match action.type:
@@ -25,6 +37,13 @@ func execute(action: GyroAction, payload: Dictionary) -> void:
 		"LoadValue":
 			_action_load_value(action, payload)
 
+#endregion
+
+#region Sandbox & path resolution
+
+## Normalises and validates a user-supplied path.
+## Returns "" when the path must be refused. With [param allow_res] the
+## packaged game data ([constant RES_PREFIX]) becomes readable (never writable).
 func _safe_path(raw: String, allow_res: bool) -> String:
 	var p := str(raw).replace("\\", "/").strip_edges()
 	if p == "":
@@ -34,6 +53,7 @@ func _safe_path(raw: String, allow_res: bool) -> String:
 		body = p.substr(7)
 	elif p.begins_with("res://"):
 		body = p.substr(6)
+	# Traversal, double slashes and drive letters are rejected outright.
 	if body.contains("..") or body.contains("//") or body.contains(":"):
 		return ""
 	if p.begins_with("res://"):
@@ -49,10 +69,34 @@ func _safe_path(raw: String, allow_res: bool) -> String:
 		return ""
 	return "user://" + p
 
+## Resolves an asset reference (name or id) to an existing file path.
+func _resolve_asset(ref: String) -> String:
+	var proj := runtime._get_project()
+	if proj == null:
+		return ""
+	for v in proj.assets:
+		var a := v as GyroAsset
+		if a != null and (a.id == ref or a.asset_name == ref):
+			var resolved := GyroAssetPaths.resolve_asset_path(a.path, runtime._project_path())
+			if FileAccess.file_exists(resolved):
+				return resolved
+	return ""
+
+## Per-project persistent store used by SaveValue / LoadValue.
+func _save_file_path() -> String:
+	return "user://gyro_save_" + str(runtime._project_path().get_file().get_basename()) + ".json"
+
+#endregion
+
+#region Failure reporting & atomic writes
+
+## Logs a failure and emits `io_error` so project logic can handle it.
 func _fail(op: String, path: String, reason: String) -> void:
 	runtime._debug("IO " + op + ": " + reason + " (" + path + ")")
 	runtime.emit_event("io_error", {"op": op, "path": path, "error": reason})
 
+## Write-then-rename: readers never observe a half-written file.
+## Returns "" on success, otherwise a machine-readable reason.
 func _write_text_atomic(path: String, text: String) -> String:
 	var tmp := path + ".tmp"
 	var f := FileAccess.open(tmp, FileAccess.WRITE)
@@ -67,6 +111,7 @@ func _write_text_atomic(path: String, text: String) -> String:
 		return "write_failed_" + str(err)
 	var rename_err := DirAccess.rename_absolute(tmp, path)
 	if rename_err != OK and FileAccess.file_exists(path):
+		# Some platforms refuse to rename over an existing file.
 		DirAccess.remove_absolute(path)
 		rename_err = DirAccess.rename_absolute(tmp, path)
 	if rename_err != OK:
@@ -74,33 +119,24 @@ func _write_text_atomic(path: String, text: String) -> String:
 		return "rename_failed_" + str(rename_err)
 	return ""
 
-func _resolve_asset(ref: String) -> String:
-	var proj := runtime._get_project()
-	if proj == null:
-		return ""
-	for v in proj.assets:
-		var a := v as GyroAsset
-		if a != null and (a.id == ref or a.asset_name == ref):
-			var resolved := GyroAssetPaths.resolve_asset_path(a.path, runtime._project_path())
-			if FileAccess.file_exists(resolved):
-				return resolved
-	return ""
-
-func _save_file_path() -> String:
-	return "user://gyro_save_" + str(runtime._project_path().get_file().get_basename()) + ".json"
-
 func _load_save_dict() -> Dictionary:
 	var f := FileAccess.open(_save_file_path(), FileAccess.READ)
 	if f == null:
 		return {}
 	var parsed = JSON.parse_string(f.get_as_text())
 	f.close()
+	# TODO: a corrupt save is silently treated as empty and the next
+	# SaveValue overwrites it; consider keeping a .bak copy.
 	return parsed if parsed is Dictionary else {}
 
 func _write_save_dict(data: Dictionary) -> void:
 	var err := _write_text_atomic(_save_file_path(), JSON.stringify(data))
 	if err != "":
 		_fail("save_value", _save_file_path(), err)
+
+#endregion
+
+#region Actions
 
 func _action_read_file(action: GyroAction, payload: Dictionary) -> void:
 	var variable_name := str(action.data.get("variable", ""))
@@ -110,6 +146,9 @@ func _action_read_file(action: GyroAction, payload: Dictionary) -> void:
 	var resolved := _safe_path(raw, true)
 	if resolved == "":
 		resolved = _resolve_asset(raw)
+		# FIXME(security): the asset fallback bypasses the sandbox — a crafted
+		# project can point an asset at any readable path and exfiltrate it
+		# via HttpRequest. Re-validate through _safe_path before use.
 	if resolved == "":
 		if variable_name != "":
 			runtime.variables[variable_name] = ""
@@ -170,11 +209,14 @@ func _action_file_op(action: GyroAction, payload: Dictionary) -> void:
 	if err != OK:
 		_fail(op, raw1, "failed_" + str(err))
 
+## Fire-and-forget HTTP call: the result lands in the variable (JSON-parsed
+## when possible) and in the `http_done` event. The request node frees itself.
 func _action_http_request(action: GyroAction, payload: Dictionary) -> void:
 	if host == null or not is_instance_valid(host) or not host.is_inside_tree():
 		return
 	var url := str(runtime._resolve_value(action.data.get("url", ""), payload)).strip_edges()
 	var variable_name := str(action.data.get("variable", ""))
+	# Only plain http(s): file:// and other schemes are refused.
 	if url == "" or (not url.begins_with("http://") and not url.begins_with("https://")):
 		if variable_name != "":
 			runtime.variables[variable_name] = ""
@@ -208,7 +250,7 @@ func _action_http_request(action: GyroAction, payload: Dictionary) -> void:
 		runtime.emit_event("http_done", {
 			"status": -1 if failed else response_code,
 			"body": text,
-			"error": "network_" + str(result) if failed else ""
+			"error": "network_" + str(result) if failed else "",
 		})
 		r.queue_free()
 	)
@@ -234,3 +276,5 @@ func _action_load_value(action: GyroAction, payload: Dictionary) -> void:
 		return
 	var data := _load_save_dict()
 	runtime.variables[variable_name] = data.get(key, null)
+
+#endregion

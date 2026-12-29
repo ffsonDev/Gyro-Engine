@@ -1,5 +1,12 @@
+## GPUParticles2D wrappers with ready-made presets (snow/rain/fire/sparks/confetti).
+##
+## Particle systems are plain scene objects: they participate in naming,
+## anchors and deletion like everything else. Parameters can be tuned live
+## via SetParticlesParam.
 class_name ParticleSystem
 extends GyroSystem
+
+#region Dispatch
 
 func execute(action: GyroAction, payload: Dictionary) -> void:
 	match action.type:
@@ -10,11 +17,17 @@ func execute(action: GyroAction, payload: Dictionary) -> void:
 		"DeleteParticles":
 			_action_delete_particles(action, payload)
 
+#endregion
+
+#region Textures
+
+## 8x8 white square used as the particle sprite.
 func _make_particle_texture() -> ImageTexture:
 	var img := Image.create(8, 8, false, Image.FORMAT_RGBA8)
 	img.fill(Color.WHITE)
 	return ImageTexture.create_from_image(img)
 
+## Red-to-blue ramp for the confetti preset.
 func _confetti_ramp() -> GradientTexture1D:
 	var g := Gradient.new()
 	g.set_color(0, Color(1, 0.2, 0.3, 1))
@@ -23,6 +36,10 @@ func _confetti_ramp() -> GradientTexture1D:
 	t.gradient = g
 	return t
 
+#endregion
+
+#region Actions
+
 func _action_create_particles(action: GyroAction, payload: Dictionary) -> void:
 	var stage := runtime._get_stage()
 	if stage == null:
@@ -30,6 +47,8 @@ func _action_create_particles(action: GyroAction, payload: Dictionary) -> void:
 	var p_name := GyroEventRuntime.sanitize_node_name(str(runtime._resolve_value(action.data.get("name", ""), payload)))
 	if p_name == "":
 		return
+	# Recreating under an existing name replaces the old system immediately
+	# (free, not queue_free: the name must be reusable in the same frame).
 	var old := runtime._get_target_node(p_name)
 	if old != null:
 		runtime.object_system.on_object_deleted(p_name)
@@ -99,6 +118,7 @@ func _action_create_particles(action: GyroAction, payload: Dictionary) -> void:
 	runtime.invalidate_node_cache()
 	runtime.object_system.last_object_name = p_name
 
+## Live tuning of the process material; "amount" lives on the node itself.
 func _action_set_particles_param(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	if target is GPUParticles2D:
@@ -125,3 +145,5 @@ func _action_delete_particles(action: GyroAction, payload: Dictionary) -> void:
 		runtime.object_system.on_object_deleted(target.name)
 		target.queue_free()
 		runtime.invalidate_node_cache()
+
+#endregion

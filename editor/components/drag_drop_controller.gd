@@ -1,31 +1,54 @@
+## Drag-and-drop engine for the block editor.
+##
+## Tracks one active drag (rule card, action or condition), resolves the drop
+## target every frame and reports it as a dictionary through [signal drop_applied].
+## The controller never mutates the blueprint — [BlockEditorRebuild] applies drops.
+##
+## Drop kinds:
+## - "item": insert before/after another block in the same or another array;
+## - "flow": drop into a flow pocket (If / Repeat / Parallel / loops);
+## - "rule": append to a rule body when the pointer is over empty card space.
+##
+## Global rects are cached per frame ([method _get_rect]) because hit-testing
+## dozens of panels each frame is expensive; the cache is dropped on scroll,
+## registration or an explicit [method invalidate_rects] (canvas pan/zoom).
 class_name DragDropController
 extends RefCounted
 
 signal drop_applied(drop: Dictionary)
 
 var dragging := false
+## "rule" | "action" | "condition".
 var drag_kind := ""
 var drag_resource: Variant
 var drag_rule: GyroEventRule
 var drag_panel: Control
+## Pointer in viewport coordinates.
 var pointer := Vector2()
 var current_drop := {}
+## Registered hit targets: blocks, rule cards and flow pockets.
 var drag_items: Array = []
 var rule_wrappers := {}
 var scroll: ScrollContainer
 var drop_indicator: Control
-
+## Optional autoscroll override. The canvas supplies edge-pan here because its
+## ScrollContainer has both scroll modes disabled.
+var autoscroll_fn: Callable
+## Returns true when the first resource is an ancestor of the second one;
+## used to forbid dropping a block into its own subtree.
+var is_ancestor_fn: Callable
 var _autoscroll_acc := 0.0
 var _vibrate: Callable
 var _get_array_for: Callable
-
 var _cached_rects := {}
 var _rects_dirty := true
 var _get_alpha_fn: Callable
 var _drag_orig_alpha := 1.0
 
-const AUTOSCROLL_ZONE := 80.0
-const AUTOSCROLL_SPEED := 900.0
+const AUTOSCROLL_ZONE := 56.0
+const AUTOSCROLL_SPEED := 320.0
+
+#region Setup & registration
 
 func setup(scroll_node: ScrollContainer, indicator: Control, vibrate_fn: Callable, get_array_fn: Callable, get_alpha_fn: Callable = Callable()) -> void:
 	scroll = scroll_node
@@ -39,7 +62,7 @@ func setup(scroll_node: ScrollContainer, indicator: Control, vibrate_fn: Callabl
 
 func _on_scroll_changed(_value: float) -> void:
 	_rects_dirty = true
-	
+
 func reset() -> void:
 	drag_items.clear()
 	rule_wrappers.clear()
@@ -58,6 +81,10 @@ func register_rule(rule: GyroEventRule, panel: Control) -> void:
 
 func invalidate_rects() -> void:
 	_rects_dirty = true
+
+#endregion
+
+#region Drag lifecycle
 
 func start_drag(kind: String, resource: Variant, rule: GyroEventRule, panel: Control) -> void:
 	dragging = true
@@ -78,9 +105,11 @@ func set_pointer(pos: Vector2) -> void:
 func process_frame(delta: float) -> void:
 	if not dragging:
 		return
-	_update_drop_target_throttled(delta)
+	_update_drop_target()
 	_update_autoscroll(delta)
 
+## Restores the panel alpha (dimmed blocks keep their tint via _get_alpha_fn),
+## hides the indicator and only then emits the drop.
 func finish_drag() -> void:
 	if not dragging:
 		return
@@ -97,11 +126,19 @@ func finish_drag() -> void:
 	current_drop = {}
 	drag_panel = null
 
+#endregion
+
+#region Autoscroll
+
 func _update_autoscroll(delta: float) -> void:
+	if autoscroll_fn.is_valid():
+		autoscroll_fn.call(delta)
+		return
 	if scroll == null:
 		return
 	var rect := scroll.get_global_rect()
 	var speed := 0.0
+	# Speed ramps with how deep the pointer is inside the edge zone.
 	if pointer.y < rect.position.y + AUTOSCROLL_ZONE:
 		var t := clampf((rect.position.y + AUTOSCROLL_ZONE - pointer.y) / AUTOSCROLL_ZONE, 0.0, 1.0)
 		speed = -AUTOSCROLL_SPEED * t
@@ -110,12 +147,17 @@ func _update_autoscroll(delta: float) -> void:
 		speed = AUTOSCROLL_SPEED * t
 	if speed == 0.0:
 		return
+	# Sub-pixel remainder is carried over so slow scrolling stays smooth.
 	_autoscroll_acc += speed * delta
 	var step := int(_autoscroll_acc)
 	if step != 0:
 		scroll.scroll_vertical += step
 		_rects_dirty = true
-	_autoscroll_acc -= step
+		_autoscroll_acc -= step
+
+#endregion
+
+#region Drop target resolution
 
 func _get_rect(control: Control) -> Rect2:
 	if _rects_dirty or not _cached_rects.has(control):
@@ -127,13 +169,19 @@ func _update_drop_target() -> void:
 	if _rects_dirty:
 		_cached_rects.clear()
 		_rects_dirty = false
-
+	# Flow pockets win over plain block hits; the smallest area is the
+	# innermost pocket, so nested If/Repeat receive the drop, not the parent.
 	if drag_kind == "action":
 		var best_area := -1.0
 		for entry in drag_items:
 			if entry.kind != "flow":
 				continue
 			if not is_instance_valid(entry.panel):
+				continue
+			if entry.action == drag_resource:
+				continue
+			# Cycle guard: never drop a block into its own descendant.
+			if is_ancestor_fn.is_valid() and is_ancestor_fn.call(drag_resource, entry.action):
 				continue
 			var rect: Rect2 = _get_rect(entry.panel)
 			if not rect.has_point(pointer):
@@ -147,7 +195,6 @@ func _update_drop_target() -> void:
 					"x": rect.position.x + 6,
 					"w": rect.size.x - 12,
 				}
-
 	if current_drop.is_empty():
 		var py := pointer.y
 		for item in drag_items:
@@ -160,6 +207,7 @@ func _update_drop_target() -> void:
 				continue
 			if not rect.has_point(pointer):
 				continue
+			# Upper half inserts before, lower half after.
 			var before := pointer.y < rect.position.y + rect.size.y * 0.5
 			current_drop = {
 				"type": "item",
@@ -170,7 +218,8 @@ func _update_drop_target() -> void:
 				"w": rect.size.x,
 			}
 			break
-
+	# Fallback: empty space inside a rule card appends to that rule.
+	# Rules themselves reorder through "item" hits, so they skip this branch.
 	if current_drop.is_empty() and drag_kind != "rule":
 		for rule_key in rule_wrappers.keys():
 			var panel = rule_wrappers[rule_key]
@@ -200,7 +249,12 @@ func _update_drop_target() -> void:
 				break
 	_place_indicator()
 
+#endregion
 
+#region Indicator
+
+## The indicator lives outside the scrolled content, so its position is clamped
+## into the visible scroll rect — otherwise it would drift off-screen.
 func _place_indicator() -> void:
 	if drop_indicator == null or not is_instance_valid(drop_indicator):
 		return
@@ -214,12 +268,5 @@ func _place_indicator() -> void:
 	drop_indicator.visible = true
 	drop_indicator.global_position = Vector2(x, y)
 	drop_indicator.size = Vector2(w, 6.0)
-	
-var _last_drop_update := 0.0
 
-func _update_drop_target_throttled(delta: float) -> void:
-	_last_drop_update += delta
-	var threshold := 0.016 if _autoscroll_acc != 0.0 else 0.03
-	if _last_drop_update >= threshold:
-		_update_drop_target()
-		_last_drop_update = 0.0
+#endregion

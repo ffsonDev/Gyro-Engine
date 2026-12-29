@@ -1,7 +1,21 @@
+## Static catalogue of the visual language: block schemas, colours, palette
+## layout and field grouping rules.
+##
+## A schema is an array of `[key, label_key, pick_type]` triples. The pick type
+## decides which editor widget the renderer builds (colour swatch, list menu or
+## expression editor); an empty pick type means a plain expression field.
+##
+## Field layout is two-stage: [method primary_keys] picks the fields shown on
+## the card, [method section_tree] groups the rest into collapsible sections —
+## first by the explicit [constant ACTION_GROUPS] layout, then by the generic
+## [constant KEY_BUCKET] fallback.
 class_name GyroBlocks
 extends RefCounted
 
+## Event header colour; rule bodies use a darkened variant.
 const COLOR_EVENT := Color(0.11, 0.55, 0.62)
+
+#region Block schemas
 
 const ACTION_SCHEMAS := {
 	"Print": [["message", "field.message"]],
@@ -10,10 +24,13 @@ const ACTION_SCHEMAS := {
 	"EmitEvent": [["event", "field.event", "event"], ["payload", "field.payload"]],
 	"MoveNode": [["node", "field.node", "obj"], ["mode", "field.mode"], ["x", "field.x"], ["y", "field.y"]],
 	"SetNodeProperty": [["node", "field.node", "obj"], ["property", "field.property"], ["x", "field.x"], ["y", "field.y"], ["value", "field.value"]],
+	"GetNodeProperty": [["node", "field.node", "obj"], ["property", "field.property", "prop"], ["variable", "field.variable", "var"]],
 	"SetSize": [["node", "field.node", "obj"], ["w", "field.w"], ["h", "field.h"]],
 	"SetText": [["node", "field.node", "obj"], ["text", "field.text"]],
 	"PlayAnimation": [["node", "field.node", "obj"], ["animation", "field.animation"]],
 	"Spawn": [["scene", "field.scene"], ["parent", "field.parent"], ["x", "field.x"], ["y", "field.y"], ["variable", "field.variable"]],
+	# FIXME: the legacy "font" field here is a font *size* for label objects and
+	# is not read by ObjectFactory (which uses "size"); kept for old projects.
 	"CreateObject": [["name", "field.name"], ["type", "field.type"], ["x", "field.x"], ["y", "field.y"], ["w", "field.w"], ["h", "field.h"], ["color", "field.color", "color"], ["text", "field.text"], ["texture", "field.texture", "sprite"], ["font", "field.font"], ["variable", "field.variable"]],
 	"CreateSprite": [["name", "field.name"], ["texture", "field.texture", "sprite"], ["x", "field.x"], ["y", "field.y"], ["w", "field.w"], ["h", "field.h"]],
 	"CreateText": [["name", "field.name"], ["text", "field.text"], ["font", "field.font", "font"], ["size", "field.size"], ["x", "field.x"], ["y", "field.y"], ["w", "field.w"], ["h", "field.h"]],
@@ -48,6 +65,9 @@ const ACTION_SCHEMAS := {
 	"SetCornerRadius": [["node", "field.node", "obj"], ["radius", "field.radius"]],
 	"OpenURL": [["url", "field.url"]],
 	"SetSoundVolume": [["sound", "field.sound", "sound"], ["volume", "field.volume"]],
+	"MediaPlay": [["node", "field.node", "obj"], ["from", "field.from"]],
+	"MediaStop": [["node", "field.node", "obj"]],
+	"SetNodeStyle": [["node", "field.node", "obj"], ["key", "field.style_key", "style"], ["value", "field.value"]],
 	"SetSensor": [["node", "field.node", "obj"], ["on", "field.on"]],
 	"SetPhysicsPaused": [["on", "field.on"]],
 	"SetDraggable": [["node", "field.node", "obj"], ["on", "field.on"]],
@@ -103,6 +123,7 @@ const ACTION_SCHEMAS := {
 	"RemoveArrayValue": [["name", "field.table", "table"], ["index", "field.index", ""]],
 	"LoopRange": [["from", "field.from"], ["to", "field.to"], ["step", "field.step"], ["variable", "field.variable", "var"]],
 	"SetAnchor": [["node", "field.node", "obj"], ["anchor", "field.anchor"]],
+	"Parallel": [["nowait", "field.parallel_nowait", "bool"]],
 }
 
 const CONDITION_SCHEMAS := {
@@ -113,8 +134,17 @@ const CONDITION_SCHEMAS := {
 	"PayloadGreaterThan": [["key", "field.key"], ["value", "field.value"]],
 }
 
+#endregion
+
+#region Legacy data migration
+
+## Blocks that address a table by name.
 const TABLE_TYPES := ["SetTableValue", "GetTableValue", "InsertArrayValue", "RemoveArrayValue", "OverwriteTable", "ForEachTable"]
 
+## In-place upgrade of old project data:
+## - table blocks used `table` instead of `name`;
+## - ForEachTable used `variable` for the element and had no key variable.
+## Recurses into flow pockets so nested blocks are migrated too.
 static func normalize_action_data(type: String, data: Dictionary) -> void:
 	if TABLE_TYPES.has(type):
 		if data.has("table"):
@@ -141,6 +171,10 @@ static func normalize_action_data(type: String, data: Dictionary) -> void:
 				if inner is Dictionary:
 					normalize_action_data(str(bd.get("type", "")), inner as Dictionary)
 
+#endregion
+
+#region Colors & display names
+
 const ACTION_COLORS := {
 	"Print": Color(0.29, 0.56, 0.35),
 	"SetVariable": Color(0.72, 0.55, 0.25),
@@ -148,6 +182,7 @@ const ACTION_COLORS := {
 	"EmitEvent": Color(0.52, 0.35, 0.62),
 	"MoveNode": Color(0.33, 0.58, 0.30),
 	"SetNodeProperty": Color(0.33, 0.58, 0.30),
+	"GetNodeProperty": Color(0.38, 0.52, 0.55),
 	"SetSize": Color(0.38, 0.62, 0.28),
 	"SetText": Color(0.72, 0.55, 0.25),
 	"PlayAnimation": Color(0.70, 0.33, 0.47),
@@ -241,6 +276,10 @@ const ACTION_COLORS := {
 	"ForEachTable": Color(0.40, 0.52, 0.60),
 	"LoopRange": Color(0.44, 0.50, 0.62),
 	"SetAnchor": Color(0.35, 0.55, 0.65),
+	"Parallel": Color(0.40, 0.42, 0.66),
+	"MediaPlay": Color(0.16, 0.55, 0.60),
+	"MediaStop": Color(0.55, 0.30, 0.30),
+	"SetNodeStyle": Color(0.50, 0.45, 0.65),
 }
 
 const CONDITION_COLORS := {
@@ -251,31 +290,37 @@ const CONDITION_COLORS := {
 	"PayloadGreaterThan": Color(0.30, 0.55, 0.45),
 }
 
+## Engine-emitted events. Named events must not reuse these names.
 const BUILTIN_EVENTS := [
 	"ready", "update", "tap", "input", "timer", "collide", "collide_end",
 	"obj_touch_begin", "obj_touch_end", "drag", "back",
-	"app_paused", "app_resumed", "var_changed", "widget_changed", "http_done", "io_error",
+	"app_paused", "app_resumed", "var_changed", "widget_changed", "http_done", "io_error", "media_finished",
 ]
 
-
+## All three name helpers fall back to the raw type when no translation exists,
+## which keeps custom/new types readable instead of showing a missing key.
 static func event_name(type: String) -> String:
 	var key := "event." + type
 	var s := GyroLang.t(key)
 	return s if s != key else type
-
 
 static func action_name(type: String) -> String:
 	var key := "action." + type
 	var s := GyroLang.t(key)
 	return s if s != key else type
 
-
 static func condition_name(type: String) -> String:
 	var key := "condition." + type
 	var s := GyroLang.t(key)
 	return s if s != key else type
 
+#endregion
 
+#region Palette
+
+## Palette categories in display order. Items carry `kind` (event/action/
+## condition/custom), `type`, a localized `name` and an optional `preset`
+## dictionary merged into the block data on insert (e.g. the jump impulse).
 static func palette_sections() -> Array:
 	return [
 		{"title": GyroLang.t("section.events"), "items": [
@@ -333,6 +378,7 @@ static func palette_sections() -> Array:
 			{"kind": "action", "type": "SetFontSize", "name": action_name("SetFontSize")},
 			{"kind": "action", "type": "SetText", "name": action_name("SetText")},
 			{"kind": "action", "type": "SetTextAlign", "name": action_name("SetTextAlign")},
+			{"kind": "action", "type": "SetNodeStyle", "name": action_name("SetNodeStyle")},
 		]},
 		{"title": GyroLang.t("section.physics"), "items": [
 			{"kind": "action", "type": "SetSolid", "name": action_name("SetSolid")},
@@ -343,6 +389,7 @@ static func palette_sections() -> Array:
 			{"kind": "action", "type": "SetGravity", "name": action_name("SetGravity")},
 			{"kind": "action", "type": "SetGlobalGravity", "name": action_name("SetGlobalGravity")},
 			{"kind": "action", "type": "SetPhysicsPaused", "name": action_name("SetPhysicsPaused")},
+			# Same block, pre-filled as a jump impulse.
 			{"kind": "action", "type": "AddVelocity", "name": GyroLang.t("preset.jump"), "preset": {"y": -700}},
 		]},
 		{"title": GyroLang.t("section.timers"), "items": [
@@ -363,6 +410,8 @@ static func palette_sections() -> Array:
 			{"kind": "action", "type": "PlaySound", "name": action_name("PlaySound")},
 			{"kind": "action", "type": "StopSound", "name": action_name("StopSound")},
 			{"kind": "action", "type": "SetSoundVolume", "name": action_name("SetSoundVolume")},
+			{"kind": "action", "type": "MediaPlay", "name": action_name("MediaPlay")},
+			{"kind": "action", "type": "MediaStop", "name": action_name("MediaStop")},
 		]},
 		{"title": GyroLang.t("doc_camera"), "items": [
 			{"kind": "action", "type": "SetCameraPosition", "name": action_name("SetCameraPosition")},
@@ -400,6 +449,7 @@ static func palette_sections() -> Array:
 		{"title": GyroLang.t("section.logic"), "items": [
 			{"kind": "action", "type": "If", "name": action_name("If")},
 			{"kind": "action", "type": "Repeat", "name": action_name("Repeat")},
+			{"kind": "action", "type": "Parallel", "name": action_name("Parallel")},
 			{"kind": "action", "type": "Wait", "name": action_name("Wait")},
 			{"kind": "action", "type": "WaitUntil", "name": action_name("WaitUntil")},
 			{"kind": "action", "type": "Print", "name": action_name("Print")},
@@ -430,6 +480,7 @@ static func palette_sections() -> Array:
 			{"kind": "action", "type": "Quit", "name": action_name("Quit")},
 			{"kind": "action", "type": "RandomSeed", "name": action_name("RandomSeed")},
 			{"kind": "action", "type": "SetNodeProperty", "name": action_name("SetNodeProperty")},
+			{"kind": "action", "type": "GetNodeProperty", "name": action_name("GetNodeProperty")},
 		]},
 		{"title": GyroLang.t("section.conditions"), "items": [
 			{"kind": "condition", "type": "Always", "name": condition_name("Always")},
@@ -440,6 +491,14 @@ static func palette_sections() -> Array:
 		]},
 	]
 
+#endregion
+
+#region Defaults
+
+## Generic fallback defaults derived from the schema. Block types needing
+## meaningful values (names, positions, colours) override this in
+## [method GyroBlockEditor._default_data].
+## Note: bool picks intentionally start as "" — the runtime reads that as false.
 static func default_data(type: String) -> Dictionary:
 	var data := {}
 	var schema: Array = ACTION_SCHEMAS.get(type, [])
@@ -457,3 +516,372 @@ static func default_data(type: String) -> Dictionary:
 			"event": data[key] = ""
 			_: data[key] = ""
 	return data
+
+#endregion
+
+#region Field layout
+
+## Generic "most important" keys used when a type has no explicit primary list.
+const PRIMARY_KEYS := ["name", "type", "text", "x", "y", "w", "h"]
+
+## Fields shown directly on the block card, in display order.
+const ACTION_PRIMARY := {
+	"CreateObject": ["name", "type", "x", "y", "w", "h"],
+	"CreateSprite": ["name", "texture", "x", "y"],
+	"CreateText": ["name", "text", "x", "y"],
+	"CreateCircle": ["name", "radius", "x", "y"],
+	"CreateLine": ["name", "x", "y"],
+	"CreateGroup": ["name", "x", "y"],
+	"CreateSpriteAnim": ["name", "sprite", "x", "y"],
+	"CreateParticles": ["name", "preset", "x", "y"],
+	"CreateInput": ["name", "text", "x", "y"],
+	"CreateSlider": ["name", "value", "x", "y"],
+	"CreateToggle": ["name", "on", "x", "y"],
+	"PlaySound": ["sound"],
+	"SetSoundVolume": ["sound", "volume"],
+	"StopSound": ["sound"],
+	"SetVariable": ["name", "value"],
+	"AddToVariable": ["name", "amount"],
+	"MoveNode": ["node", "x", "y"],
+	"SetSize": ["node", "w", "h"],
+	"SetText": ["node", "text"],
+	"SetColor": ["node", "color"],
+	"SetTexture": ["node", "texture"],
+	"SetRotation": ["node", "angle"],
+	"SetScale": ["node", "percent"],
+	"SetPivot": ["node", "x", "y"],
+	"SetAnchor": ["node", "anchor"],
+	"FaceObject": ["node", "target"],
+	"SetVelocity": ["node", "x", "y"],
+	"AddVelocity": ["node", "x", "y"],
+	"SetGravity": ["node", "value"],
+	"SetNodeProperty": ["node", "property"],
+	"GetNodeProperty": ["node", "property", "variable"],
+	"SetObjectMeta": ["node", "key", "value"],
+	"TweenPosition": ["node", "x", "y"],
+	"TweenScale": ["node", "percent"],
+	"TweenRotation": ["node", "angle"],
+	"TweenOpacity": ["node", "value"],
+	"StartTimer": ["name", "wait"],
+	"HttpRequest": ["url"],
+	"FileOp": ["op", "path1"],
+	"ReadFile": ["path"],
+	"WriteFile": ["path", "value"],
+	"SaveValue": ["key", "value"],
+	"LoadValue": ["key"],
+	"EmitEvent": ["event"],
+	"WaitUntil": ["condition"],
+	"SetTableValue": ["name", "key", "value"],
+	"GetTableValue": ["name", "key"],
+	"InsertArrayValue": ["name", "index", "value"],
+	"RemoveArrayValue": ["name", "index"],
+	"OverwriteTable": ["name", "json"],
+	"ForEachTable": ["name", "element"],
+	"LoopRange": ["from", "to"],
+	"SetGradient": ["node", "color1", "color2"],
+	"SetBorder": ["node", "color", "width"],
+	"SetParticlesParam": ["node", "param", "value"],
+	"Spawn": ["scene", "x", "y"],
+	"CameraFollow": ["node"],
+	"SetParallax": ["node", "x", "y"],
+	"Clipboard": ["mode", "text"],
+	"AddTag": ["node", "tag"],
+	"GetWidgetText": ["widget"],
+	"SetSliderValue": ["widget", "value"],
+	"SetToggleState": ["widget", "on"],
+	"MediaPlay": ["node"],
+	"MediaStop": ["node"],
+	"SetNodeStyle": ["node", "key", "value"],
+}
+
+## Hand-authored section layout (supports nesting) for the remaining fields.
+const ACTION_GROUPS := {
+	"CreateObject": [
+		{"title": "group.look", "keys": ["color"], "children": [
+			{"title": "group.media", "keys": ["texture", "font"]},
+		]},
+		{"title": "group.content", "keys": ["text"]},
+		{"title": "group.data", "keys": ["variable"]},
+	],
+	"CreateSprite": [
+		{"title": "group.geometry", "keys": ["w", "h"]},
+	],
+	"CreateText": [
+		{"title": "group.look", "keys": ["font", "size"], "children": [
+			{"title": "group.geometry", "keys": ["w", "h"]},
+		]},
+	],
+	"CreateCircle": [
+		{"title": "group.look", "keys": ["color"], "children": [
+			{"title": "group.border", "keys": ["border_w", "border_color"]},
+		]},
+	],
+	"CreateLine": [
+		{"title": "group.geometry", "keys": ["x2", "y2"], "children": [
+			{"title": "group.look", "keys": ["color", "width"]},
+		]},
+	],
+	"CreateGroup": [
+		{"title": "group.geometry", "keys": ["w", "h"]},
+	],
+	"CreateSpriteAnim": [
+		{"title": "group.frames", "keys": ["frame_w", "frame_h"], "children": [
+			{"title": "group.playback", "keys": ["count", "fps", "anim"]},
+		]},
+	],
+	"CreateInput": [
+		{"title": "group.geometry", "keys": ["w"], "children": [
+			{"title": "group.state", "keys": ["multiline", "secret"]},
+		]},
+	],
+	"CreateSlider": [
+		{"title": "group.state", "keys": ["vertical"]},
+	],
+	"PlaySound": [
+		{"title": "group.playback", "keys": ["volume", "loop"]},
+	],
+	"StartTimer": [
+		{"title": "group.playback", "keys": ["one_shot", "repeat"]},
+	],
+	"HttpRequest": [
+		{"title": "group.request", "keys": ["method", "body"], "children": [
+			{"title": "group.data", "keys": ["variable"]},
+		]},
+	],
+	"FileOp": [
+		{"title": "group.files", "keys": ["path2"]},
+	],
+	"ReadFile": [
+		{"title": "group.data", "keys": ["variable"]},
+	],
+	"LoadValue": [
+		{"title": "group.data", "keys": ["variable"]},
+	],
+	"GetTableValue": [
+		{"title": "group.data", "keys": ["variable"]},
+	],
+	"GetWidgetText": [
+		{"title": "group.data", "keys": ["variable"]},
+	],
+	"Clipboard": [
+		{"title": "group.data", "keys": ["variable"]},
+	],
+	"EmitEvent": [
+		{"title": "group.data", "keys": ["payload"]},
+	],
+	"WaitUntil": [
+		{"title": "group.time", "keys": ["timeout"]},
+	],
+	"TweenPosition": [
+		{"title": "group.time", "keys": ["time"], "children": [
+			{"title": "group.ease", "keys": ["ease"]},
+		]},
+	],
+	"TweenScale": [
+		{"title": "group.time", "keys": ["time"], "children": [
+			{"title": "group.ease", "keys": ["ease"]},
+		]},
+	],
+	"TweenRotation": [
+		{"title": "group.time", "keys": ["time"], "children": [
+			{"title": "group.ease", "keys": ["ease"]},
+		]},
+	],
+	"TweenOpacity": [
+		{"title": "group.time", "keys": ["time"], "children": [
+			{"title": "group.ease", "keys": ["ease"]},
+		]},
+	],
+	"MoveNode": [
+		{"title": "group.state", "keys": ["mode"]},
+	],
+	"SetRotation": [
+		{"title": "group.state", "keys": ["mode"]},
+	],
+	"SetScale": [
+		{"title": "group.geometry", "keys": ["x", "y"]},
+	],
+	"SetNodeProperty": [
+		{"title": "group.geometry", "keys": ["x", "y"], "children": [
+			{"title": "group.data", "keys": ["value"]},
+		]},
+	],
+	"GetNodeProperty": [
+		{"title": "group.data", "keys": ["variable"]},
+	],
+	"SetGradient": [
+		{"title": "group.look", "keys": ["mode"]},
+	],
+	"Spawn": [
+		{"title": "group.target", "keys": ["parent"], "children": [
+			{"title": "group.data", "keys": ["variable"]},
+		]},
+	],
+	"CameraFollow": [
+		{"title": "group.time", "keys": ["smooth"]},
+	],
+	"ForEachTable": [
+		{"title": "group.data", "keys": ["keyvar"]},
+	],
+	"LoopRange": [
+		{"title": "group.time", "keys": ["step"], "children": [
+			{"title": "group.data", "keys": ["variable"]},
+		]},
+	],
+	"MediaPlay": [
+		{"title": "group.playback", "keys": ["from"]},
+	],
+	"SetNodeStyle": [
+		{"title": "group.data", "keys": ["value"]},
+	],
+}
+
+## Generic fallback grouping when a type has no hand-authored layout.
+const KEY_BUCKET := {
+	"name": "identity", "type": "identity",
+	"x": "geometry", "y": "geometry", "w": "geometry", "h": "geometry",
+	"x2": "geometry", "y2": "geometry", "radius": "geometry", "width": "geometry",
+	"angle": "geometry", "percent": "geometry", "dir": "geometry", "anchor": "geometry",
+	"color": "look", "color1": "look", "color2": "look", "texture": "look",
+	"font": "look", "size": "look", "align": "look", "border_w": "look", "border_color": "look",
+	"sprite": "media", "sound": "media", "volume": "media", "loop": "media",
+	"animation": "media", "anim": "media", "frame": "media", "frame_w": "media",
+	"frame_h": "media", "count": "media", "fps": "media", "preset": "media",
+	"time": "time", "wait": "time", "timeout": "time", "ease": "time",
+	"repeat": "time", "one_shot": "time", "step": "time", "from": "time",
+	"to": "time", "smooth": "time",
+	"variable": "data", "value": "data", "key": "data", "json": "data",
+	"index": "data", "element": "data", "keyvar": "data", "payload": "data",
+	"property": "data", "param": "data", "seed": "data", "amount": "data",
+	"path": "files", "path1": "files", "path2": "files", "op": "files",
+	"url": "files", "method": "files", "body": "files",
+	"node": "target", "target": "target", "group": "target", "widget": "target",
+	"parent": "target", "scene": "target",
+	"on": "state", "secret": "state", "multiline": "state", "vertical": "state", "mode": "state",
+	"text": "content", "message": "content",
+	"condition": "logic", "event": "logic", "tag": "logic",
+}
+
+## Display order of the generic buckets (target first: "what do I act on").
+const BUCKET_ORDER := ["target", "identity", "content", "geometry", "look", "media", "time", "data", "files", "state", "logic"]
+
+## Properties readable by GetNodeProperty; labels reuse existing field keys.
+const READABLE_PROPS := ["x", "y", "w", "h", "rotation", "scale", "visible", "opacity", "z_index", "text", "value", "on", "color"]
+const READABLE_PROP_LABELS := {
+	"x": "field.x", "y": "field.y", "w": "field.w", "h": "field.h",
+	"rotation": "field.angle", "scale": "field.percent", "visible": "field.on",
+	"opacity": "field.percent", "z_index": "ed.node_layer", "text": "field.text",
+	"value": "field.value", "on": "field.on", "color": "field.color",
+}
+
+## Ordered unique field keys of a schema.
+static func schema_keys(schema: Array) -> Array:
+	var out: Array = []
+	for f in schema:
+		var key := str((f as Array)[0])
+		if key != "" and not out.has(key):
+			out.append(key)
+	return out
+
+## Primary field resolution order: explicit list -> generic PRIMARY_KEYS ->
+## first field. Custom blocks simply show their first three fields.
+static func primary_keys(type: String, schema: Array) -> Array:
+	var keys := schema_keys(schema)
+	if keys.is_empty():
+		return []
+	if type.begins_with("custom:"):
+		var count := mini(3, keys.size())
+		return keys.slice(0, count)
+	var declared: Array = ACTION_PRIMARY.get(type, [])
+	var out: Array = []
+	for k in declared:
+		if keys.has(str(k)):
+			out.append(str(k))
+	if out.is_empty():
+		for k in keys:
+			if PRIMARY_KEYS.has(k):
+				out.append(k)
+	if out.is_empty():
+		out.append(keys[0])
+	return out
+
+## Builds the collapsible section tree for everything not shown as primary.
+## Hand-authored groups win; leftovers fall back to bucket grouping when no
+## group exists at all, otherwise they land in a single "extra" section.
+static func section_tree(type: String, schema: Array, primary: Array) -> Array:
+	var keys := schema_keys(schema)
+	var remaining: Array = []
+	for k in keys:
+		if not primary.has(k):
+			remaining.append(k)
+	if remaining.is_empty():
+		return []
+	if type.begins_with("custom:"):
+		return [{"title": GyroLang.t("group.extra"), "keys": remaining, "children": []}]
+	var used: Array = []
+	var out: Array = []
+	if ACTION_GROUPS.has(type):
+		for node in (ACTION_GROUPS[type] as Array):
+			var built := _build_section(node as Dictionary, remaining, used)
+			if not built.is_empty():
+				out.append(built)
+	var leftover: Array = []
+	for k in remaining:
+		if not used.has(k):
+			leftover.append(k)
+	if not leftover.is_empty():
+		if out.is_empty():
+			out.append_array(_bucket_sections(leftover))
+		else:
+			out.append({"title": GyroLang.t("group.extra"), "keys": leftover, "children": []})
+	return out
+
+## Claims keys for one section (marking them used so siblings cannot repeat
+## them) and recurses into children. Empty sections are dropped.
+static func _build_section(node: Dictionary, remaining: Array, used: Array) -> Dictionary:
+	var own: Array = []
+	for k in node.get("keys", []):
+		var key := str(k)
+		if remaining.has(key) and not used.has(key):
+			own.append(key)
+		used.append(key)
+	var kids: Array = []
+	for c in node.get("children", []):
+		var built := _build_section(c as Dictionary, remaining, used)
+		if not built.is_empty():
+			kids.append(built)
+	if own.is_empty() and kids.is_empty():
+		return {}
+	return {"title": GyroLang.t(str(node.get("title", "group.extra"))), "keys": own, "children": kids}
+
+static func _bucket_sections(keys: Array) -> Array:
+	var buckets := {}
+	for k in keys:
+		var bucket := str(KEY_BUCKET.get(k, "data"))
+		if not buckets.has(bucket):
+			buckets[bucket] = []
+		(buckets[bucket] as Array).append(k)
+	var out: Array = []
+	for bucket in BUCKET_ORDER:
+		if buckets.has(bucket):
+			out.append({
+				"title": GyroLang.t("group." + str(bucket)),
+				"keys": buckets[bucket],
+				"children": [],
+			})
+	# Unknown buckets still get a section so no field is silently hidden.
+	for bucket in buckets.keys():
+		if not BUCKET_ORDER.has(str(bucket)):
+			out.append({"title": GyroLang.t("group.extra"), "keys": buckets[bucket], "children": []})
+	return out
+
+## Total field count behind the "More (N)" toggle, including nested sections.
+static func count_section_keys(sections: Array) -> int:
+	var total := 0
+	for s in sections:
+		var d := s as Dictionary
+		total += (d.get("keys", []) as Array).size()
+		total += count_section_keys(d.get("children", []) as Array)
+	return total
+
+#endregion

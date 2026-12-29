@@ -1,10 +1,17 @@
+## Facade and dispatch table for everything object-related.
+##
+## Owns the six collaborator parts ([ObjectPool], [ObjectAABB],
+## [ObjectFactory], [ObjectTransform], [ObjectVisual], [ObjectAnimation]) and
+## routes block actions to them. Also the single cleanup point when an object
+## disappears: variables, AABB cache, anchors, physics, tags and tweens are
+## all notified from [method on_object_deleted].
 class_name ObjectSystem
 extends GyroSystem
 
+## Proxied properties so editor code can read/write factory counters directly.
 var last_object_name: String:
 	get: return factory.last_object_name
 	set(v): factory.last_object_name = v
-
 var object_counter: int:
 	get: return factory.object_counter
 	set(v): factory.object_counter = v
@@ -27,6 +34,8 @@ func setup() -> void:
 	visual = ObjectVisual.new(runtime, pool, aabb)
 	animation = ObjectAnimation.new(runtime)
 
+#region Dispatch
+
 func execute(action: GyroAction, payload: Dictionary) -> void:
 	pool.ensure_textures()
 	match action.type:
@@ -42,6 +51,7 @@ func execute(action: GyroAction, payload: Dictionary) -> void:
 		"DeleteObject": visual.execute_delete_object(action, payload)
 		"MoveNode": transform.execute_move_node(action, payload)
 		"SetNodeProperty": transform.execute_set_node_property(action, payload)
+		"GetNodeProperty": transform.execute_get_node_property(action, payload)
 		"SetSize": transform.execute_set_size(action, payload)
 		"SetRotation": transform.execute_set_rotation(action, payload)
 		"SetScale": transform.execute_set_scale(action, payload)
@@ -59,10 +69,17 @@ func execute(action: GyroAction, payload: Dictionary) -> void:
 		"SetObjectMeta": visual.execute_set_object_meta(action, payload)
 		"SetGradient": visual.execute_set_gradient(action, payload)
 		"SetBorder": visual.execute_set_border(action, payload)
+		"SetNodeStyle": visual.execute_set_node_style(action, payload)
 		"PlayAnimation": animation.execute_play_animation(action, payload)
 		"StopAnimation": animation.execute_stop_animation(action, payload)
 		"SetFrame": animation.execute_set_frame(action, payload)
+		# Anchors are applied by GyroEventRuntime itself; listed here only so
+		# the action registry considers the type handled.
 		"SetAnchor": pass
+
+#endregion
+
+#region Facade getters
 
 func get_aabb(node: Node) -> Rect2:
 	return aabb.get_aabb(node)
@@ -91,6 +108,12 @@ func get_collision_shape(body: Node) -> CollisionShape2D:
 func polygon_rect(poly: PackedVector2Array) -> Rect2:
 	return ObjectUtils.polygon_rect(poly)
 
+#endregion
+
+#region Deletion cleanup
+
+## Order matters: drop variable references first (so stale refs never
+## resurrect a pooled node), then caches, anchors and dependent systems.
 func on_object_deleted(object_name: String) -> void:
 	var node := runtime._get_target_node(object_name)
 	if node != null:
@@ -115,3 +138,5 @@ func clear_pool() -> void:
 func cleanup() -> void:
 	if pool != null:
 		pool.clear()
+
+#endregion

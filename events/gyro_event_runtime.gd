@@ -1,12 +1,32 @@
+## Runtime executor for the visual scripting system.
+##
+## Owns all subsystems ([EventSystem], [ObjectSystem], [PhysicsSystem], …),
+## resolves field values (literals, `$var.x` / `$payload.x` / `$param.x`
+## references, `=`-expressions and string interpolation) and drives
+## [GyroSequence] coroutines for blocking actions.
+##
+## The runtime never owns scene-tree nodes: everything live belongs to
+## [GyroEventHost] and is addressed by name via [_get_target_node].
 class_name GyroEventRuntime
 extends RefCounted
 
+#region State & subsystems
+
+## Merged blueprint of all enabled scripts (rules, variables, timers).
 var blueprint: GyroEventBlueprint
+## Scene instantiated on the host stage at setup time.
+var scene: GyroScene
+## Owner [GyroEventHost]; provides stage, timers and tree access.
 var host: Node
+## Live storage behind `$var.*`; values may be scalars, tables or nodes.
 var variables := {}
+## Live table storage (dictionaries / arrays) behind the table blocks.
 var tables := {}
+## Sink for Print and debug output; falls back to [method print] when invalid.
 var print_handler: Callable
 
+## Subsystems are created lazily: an entry stays `null` when the blueprint
+## never references it (see [_scan_needed_systems]).
 var event_system: EventSystem
 var object_system: ObjectSystem
 var physics_system: PhysicsSystem
@@ -20,33 +40,50 @@ var widget_system: WidgetSystem
 var io_system: IOSystem
 var ui_system: UISystem
 var particle_system: ParticleSystem
+
 var _timing_enabled := false
+## action type -> GyroSystem map filled by [_register_actions].
 var _action_registry := {}
+## name -> Node cache; dropped wholesale on any create/delete/reparent.
 var _node_cache := {}
 var _node_cache_dirty := true
+## Stack of custom-block parameter frames; backs `$param.*` resolution.
 var _param_stack: Array = []
 var _custom_depth := 0
 var _expr_extra_cb: Callable
 var _interpolate_regex: RegEx = null
 var _start_time_ms := 0
 var _shutdown := false
+## Alive sequences; [method shutdown] cancels them all.
 var _sequences: Array = []
+## Memoized [_is_blocking_type] verdicts per action instance.
 var _blocking_cache := {}
+## Memoized blocking verdicts per custom block id.
 var _blocking_custom := {}
 
+## Actions that only make sense inside a coroutine.
 const BLOCKING_TYPES := ["Wait", "WaitUntil"]
-const FLOW_TYPES := ["If", "Repeat", "ForEachTable", "LoopRange"]
-
+## Actions owning a nested `blocks` array.
+const FLOW_TYPES := ["If", "Repeat", "ForEachTable", "LoopRange", "Parallel"]
+## Whitelist accepted by SetNodeProperty; everything else is rejected so
+## project logic cannot reach engine-internal properties.
 const ALLOWED_NODE_PROPERTIES := [
 	"position", "size", "custom_minimum_size", "visible",
 	"modulate", "self_modulate", "z_index", "rotation", "scale",
-	"text", "color", "mouse_filter", "volume_db", "pitch_scale"
+	"text", "color", "mouse_filter", "volume_db", "pitch_scale",
 ]
 
 func _init() -> void:
 	_expr_extra_cb = Callable(self, "_expr_extra")
 
-func setup(bp: GyroEventBlueprint) -> void:
+#endregion
+
+#region Setup & system scanning
+
+## (Re)initialises the runtime for a blueprint/scene pair. Called once by the
+## host and again on every [method GyroEventHost.restart_runtime].
+func setup(bp: GyroEventBlueprint, sc: GyroScene = null) -> void:
+	scene = sc
 	_shutdown = false
 	_sequences.clear()
 	_blocking_cache.clear()
@@ -54,6 +91,7 @@ func setup(bp: GyroEventBlueprint) -> void:
 	blueprint = bp
 	if blueprint == null:
 		blueprint = GyroEventBlueprint.new()
+	# Copies, not references: editor edits must not leak into a live run.
 	variables = blueprint.variables.duplicate(true)
 	tables = blueprint.tables.duplicate(true) if blueprint.tables != null else {}
 	_start_time_ms = Time.get_ticks_msec()
@@ -79,7 +117,7 @@ func _init_systems() -> void:
 		event_system, object_system, physics_system, audio_system,
 		camera_system, tween_system, timer_system, tag_system,
 		variable_system, widget_system, io_system, ui_system,
-		particle_system
+		particle_system,
 	]
 	for system in all_systems:
 		if system != null:
@@ -88,15 +126,36 @@ func _init_systems() -> void:
 			system.setup()
 	_register_actions()
 
+## Static pass over blueprint and scene deciding which subsystems exist at
+## all; idle projects stay free of unused systems.
 func _scan_needed_systems() -> Dictionary:
 	var needed := {}
 	if blueprint == null:
 		return needed
+	if scene != null:
+		_scan_scene_node(scene.root, needed)
 	for rule in blueprint.rules:
 		for action in rule.actions:
 			_scan_action_type(action.type, needed)
 			_scan_nested_blocks(action, needed)
 	return needed
+
+func _scan_scene_node(node: GyroSceneNode, needed: Dictionary) -> void:
+	if node == null:
+		return
+	match node.type:
+		"input", "slider", "toggle":
+			needed["widget"] = true
+		"particles":
+			needed["particle"] = true
+		"rigid_body", "static_body", "area":
+			needed["physics"] = true
+		"audio_player":
+			needed["audio"] = true
+		"camera_2d", "parallax_background":
+			needed["camera"] = true
+	for child in node.children:
+		_scan_scene_node(child, needed)
 
 func _scan_nested_blocks(action: GyroAction, needed: Dictionary) -> void:
 	var blocks = action.data.get("blocks", [])
@@ -114,23 +173,29 @@ func _scan_nested_blocks(action: GyroAction, needed: Dictionary) -> void:
 
 func _scan_action_type(type: String, needed: Dictionary) -> void:
 	match type:
-		"SetVelocity", "AddVelocity", "SetGravity", "SetSolid", "SetSensor", "SetDraggable", "SetPhysicsPaused", "SetGlobalGravity":
+		"SetVelocity", "AddVelocity", "SetGravity", "SetSolid", "SetSensor", \
+		"SetDraggable", "SetPhysicsPaused", "SetGlobalGravity":
 			needed["physics"] = true
-		"PlaySound", "StopSound", "SetSoundVolume":
+		"PlaySound", "StopSound", "SetSoundVolume", "MediaPlay", "MediaStop":
 			needed["audio"] = true
 		"SetCameraPosition", "CameraFollow", "SetParallax":
 			needed["camera"] = true
 		"TweenPosition", "TweenScale", "TweenRotation", "TweenOpacity", "StopTween":
 			needed["tween"] = true
-		"AddTag", "DeleteByTag", "SetVisibleByTag", "SetPositionByTag", "SetRotationByTag", "SetOpacityByTag", "SetScaleByTag", "ChangeLayerByTag":
+		"AddTag", "DeleteByTag", "SetVisibleByTag", "SetPositionByTag", \
+		"SetRotationByTag", "SetOpacityByTag", "SetScaleByTag", "ChangeLayerByTag":
 			needed["tag"] = true
-		"SetVariable", "AddToVariable", "SetTableValue", "GetTableValue", "InsertArrayValue", "RemoveArrayValue", "OverwriteTable", "ForEachTable", "LoopRange":
+		"SetVariable", "AddToVariable", "SetTableValue", "GetTableValue", \
+		"InsertArrayValue", "RemoveArrayValue", "OverwriteTable", \
+		"ForEachTable", "LoopRange":
 			needed["variable"] = true
-		"CreateInput", "CreateSlider", "CreateToggle", "GetWidgetText", "SetSliderValue", "SetToggleState":
+		"CreateInput", "CreateSlider", "CreateToggle", "GetWidgetText", \
+		"SetSliderValue", "SetToggleState":
 			needed["widget"] = true
 		"ReadFile", "WriteFile", "FileOp", "HttpRequest", "SaveValue", "LoadValue":
 			needed["io"] = true
-		"Print", "Toast", "SetBackgroundColor", "SetOrientation", "Clipboard", "OpenURL", "Quit", "RandomSeed":
+		"Print", "Toast", "SetBackgroundColor", "SetOrientation", "Clipboard", \
+		"OpenURL", "Quit", "RandomSeed":
 			needed["ui"] = true
 		"CreateParticles", "SetParticlesParam", "DeleteParticles":
 			needed["particle"] = true
@@ -138,6 +203,7 @@ func _scan_action_type(type: String, needed: Dictionary) -> void:
 			if type.begins_with("custom:"):
 				_scan_custom_type(type, needed)
 
+## `seen_<id>` keys guard the scan against mutually recursive custom blocks.
 func _scan_custom_type(type: String, needed: Dictionary) -> void:
 	var guard := "seen_" + type
 	if needed.has(guard):
@@ -160,41 +226,67 @@ func _register_actions() -> void:
 			return
 		for t in types:
 			_action_registry[t] = system
-	reg.call(["SetVariable", "AddToVariable", "SetTableValue", "GetTableValue", "InsertArrayValue", "RemoveArrayValue", "OverwriteTable", "ForEachTable", "LoopRange"], variable_system)
-	reg.call(["MoveNode", "SetNodeProperty", "SetSize", "SetText", "CreateObject", "CreateSprite", "CreateText", "DeleteObject", "SetVisible", "SetOpacity", "SetRotation", "SetScale", "ChangeLayer", "SetFontSize", "SetColor", "SetTextAlign", "SetTexture", "SetCornerRadius", "SetPivot", "SetObjectMeta", "FaceObject", "PlayAnimation", "StopAnimation", "CreateGroup", "AddToGroup", "CreateSpriteAnim", "SetFrame", "CreateCircle", "CreateLine", "SetGradient", "SetBorder", "Spawn"], object_system)
-	reg.call(["SetVelocity", "AddVelocity", "SetGravity", "SetSolid", "SetSensor", "SetDraggable", "SetPhysicsPaused", "SetGlobalGravity"], physics_system)
-	reg.call(["PlaySound", "StopSound", "SetSoundVolume"], audio_system)
+	reg.call([
+		"SetVariable", "AddToVariable", "SetTableValue", "GetTableValue",
+		"InsertArrayValue", "RemoveArrayValue", "OverwriteTable",
+		"ForEachTable", "LoopRange",
+	], variable_system)
+	reg.call([
+		"MoveNode", "SetNodeProperty", "GetNodeProperty", "SetSize", "SetText",
+		"CreateObject", "CreateSprite", "CreateText", "DeleteObject",
+		"SetVisible", "SetOpacity", "SetRotation", "SetScale", "ChangeLayer",
+		"SetFontSize", "SetColor", "SetTextAlign", "SetTexture",
+		"SetCornerRadius", "SetPivot", "SetObjectMeta", "FaceObject",
+		"PlayAnimation", "StopAnimation", "CreateGroup", "AddToGroup",
+		"CreateSpriteAnim", "SetFrame", "CreateCircle", "CreateLine",
+		"SetGradient", "SetBorder", "Spawn",
+	], object_system)
+	reg.call([
+		"SetVelocity", "AddVelocity", "SetGravity", "SetSolid", "SetSensor",
+		"SetDraggable", "SetPhysicsPaused", "SetGlobalGravity",
+	], physics_system)
+	reg.call(["PlaySound", "StopSound", "SetSoundVolume", "MediaPlay", "MediaStop"], audio_system)
 	reg.call(["SetCameraPosition", "CameraFollow", "SetParallax"], camera_system)
-	reg.call(["TweenPosition", "TweenScale", "TweenRotation", "TweenOpacity", "StopTween"], tween_system)
+	reg.call([
+		"TweenPosition", "TweenScale", "TweenRotation", "TweenOpacity",
+		"StopTween",
+	], tween_system)
 	reg.call(["StartTimer", "StopTimer"], timer_system)
-	reg.call(["AddTag", "DeleteByTag", "SetVisibleByTag", "SetPositionByTag", "SetRotationByTag", "SetOpacityByTag", "SetScaleByTag", "ChangeLayerByTag"], tag_system)
-	reg.call(["CreateInput", "CreateSlider", "CreateToggle", "GetWidgetText", "SetSliderValue", "SetToggleState"], widget_system)
-	reg.call(["ReadFile", "WriteFile", "FileOp", "HttpRequest", "SaveValue", "LoadValue"], io_system)
-	reg.call(["Print", "Toast", "SetBackgroundColor", "SetOrientation", "Clipboard", "OpenURL", "Quit", "RandomSeed"], ui_system)
+	reg.call([
+		"AddTag", "DeleteByTag", "SetVisibleByTag", "SetPositionByTag",
+		"SetRotationByTag", "SetOpacityByTag", "SetScaleByTag",
+		"ChangeLayerByTag",
+	], tag_system)
+	reg.call([
+		"CreateInput", "CreateSlider", "CreateToggle", "GetWidgetText",
+		"SetSliderValue", "SetToggleState",
+	], widget_system)
+	reg.call([
+		"ReadFile", "WriteFile", "FileOp", "HttpRequest", "SaveValue",
+		"LoadValue",
+	], io_system)
+	reg.call([
+		"Print", "Toast", "SetBackgroundColor", "SetOrientation", "Clipboard",
+		"OpenURL", "Quit", "RandomSeed",
+	], ui_system)
 	reg.call(["CreateParticles", "SetParticlesParam", "DeleteParticles"], particle_system)
+
+#endregion
+
+#region Events & sequences
 
 func has_event(event_name: String) -> bool:
 	return event_system.has_event(event_name)
 
-func apply_anchor(node: Node, obj_name: String, anchor: String, base_pos: Vector2) -> Vector2:
-	var gh := host as GyroEventHost
-	if gh == null:
-		return base_pos
-	if anchor == "" or anchor == "free":
-		gh.unregister_anchor(obj_name)
-		return base_pos
-	gh.register_anchor(obj_name, anchor)
-	gh.set_anchor_offset(obj_name, base_pos)
-	var off := gh.world_offset
-	if node.get_parent() == gh.get_stage():
-		off = gh.get_stage().position
-	return gh.anchor_point(gh.get_viewport_rect().size, anchor) - off + base_pos
-
+## Single entry point for every event (input, timers, widgets, user emits).
+## Recursion is depth-guarded inside [EventSystem].
 func emit_event(event_name: String, payload: Dictionary) -> void:
 	if _shutdown:
 		return
 	event_system.emit_event(event_name, payload)
 
+## Creates a sequence without starting it; the caller awaits
+## [method GyroSequence.run] when joining is needed (Parallel).
 func spawn_sequence(actions: Array, payload: Dictionary, params: Dictionary = {}) -> GyroSequence:
 	var seq := GyroSequence.new()
 	seq.runtime = self
@@ -204,6 +296,7 @@ func spawn_sequence(actions: Array, payload: Dictionary, params: Dictionary = {}
 	_sequences.append(seq)
 	return seq
 
+## Fire-and-forget start of a rule body or nested block list.
 func start_sequence(actions: Array, payload: Dictionary, params: Dictionary = {}) -> GyroSequence:
 	var seq := spawn_sequence(actions, payload, params)
 	seq.run()
@@ -212,14 +305,19 @@ func start_sequence(actions: Array, payload: Dictionary, params: Dictionary = {}
 func _release_sequence(seq: GyroSequence) -> void:
 	_sequences.erase(seq)
 
+## False once the host left the tree: coroutines must stop awaiting then.
 func can_await() -> bool:
-	return host != null and is_instance_valid(host) and host.is_inside_tree() and host.get_tree() != null
+	return host != null and is_instance_valid(host) \
+		and host.is_inside_tree() and host.get_tree() != null
 
+## The timer is not process-always, so waits freeze together with the tree
+## (editor pause, layout mode).
 func wait_seconds(seconds: float) -> void:
 	if not can_await():
 		return
 	await host.get_tree().create_timer(maxf(0.01, seconds), false).timeout
 
+## Awaits one process frame; returns the frame delta (0 if the host is gone).
 func next_frame() -> float:
 	if not can_await():
 		return 0.0
@@ -228,6 +326,11 @@ func next_frame() -> float:
 		return 0.0
 	return host.get_process_delta_time()
 
+#endregion
+
+#region Flow control & action dispatch
+
+## Evaluates a condition field: expression first, raw truthiness as fallback.
 func eval_condition(text: String, payload: Dictionary, params: Dictionary = {}) -> bool:
 	var out: Array = []
 	if GyroExpression.try_eval(text, variables, payload, _expr_extra_cb, out, params):
@@ -254,10 +357,17 @@ func _is_blocking_action(a: GyroAction) -> bool:
 	_blocking_cache[a] = r
 	return r
 
+## Decides whether an action must run inside a coroutine. A `Parallel`
+## blocks only while it has children and "don't wait" is off.
 func _is_blocking_type(type: String, data: Variant) -> bool:
 	if BLOCKING_TYPES.has(type):
 		return true
 	var d: Dictionary = data if data is Dictionary else {}
+	if type == "Parallel":
+		if bool(d.get("nowait", false)):
+			return false
+		var pb = d.get("blocks", [])
+		return pb is Array and not (pb as Array).is_empty()
 	if FLOW_TYPES.has(type):
 		var b = d.get("blocks", [])
 		return b is Array and _is_blocking_list(b as Array)
@@ -287,19 +397,24 @@ func _custom_blocking(id: String, seen: Dictionary) -> bool:
 			if b is Array and _is_blocking_list(b as Array):
 				result = true
 				break
-		elif str(a.type).begins_with("custom:") and _custom_blocking(str(a.type).substr(7), seen):
+		elif str(a.type).begins_with("custom:") \
+				and _custom_blocking(str(a.type).substr(7), seen):
 			result = true
 			break
+	# Only top-level verdicts are cached; nested calls share the seen-guard.
 	if seen.size() <= 1:
 		_blocking_custom[id] = result
 	return result
 
+## Dispatches one action. Blocking types normally live in [GyroSequence];
+## reaching them here means a synchronous (non-awaiting) context.
 func execute_action(action: GyroAction, payload: Dictionary) -> void:
 	if _shutdown:
 		return
 	var start_usec := 0
 	if _timing_enabled:
 		start_usec = Time.get_ticks_usec()
+		# TODO: report per-action timings; start_usec is captured but unused.
 	if str(action.type).begins_with("custom:"):
 		_execute_custom(action, payload)
 		return
@@ -311,6 +426,17 @@ func execute_action(action: GyroAction, payload: Dictionary) -> void:
 			var count := int(_to_float(_resolve_value(action.data.get("count", 1), payload)))
 			for i in range(clampi(count, 0, 1000)):
 				event_system._execute_flow_blocks(action, payload)
+		"Parallel":
+			# Sync fallback: children run concurrently but cannot be joined
+			# here — awaiting is only possible inside a sequence.
+			var pblocks = action.data.get("blocks", [])
+			if pblocks is Array:
+				for bv in (pblocks as Array):
+					var one := GyroSequence.to_actions([bv])
+					if not one.is_empty():
+						spawn_sequence(one, payload).run()
+		# FIXME: Wait/WaitUntil are silent no-ops on this path; unify with
+		# the sequence runner so sync contexts report instead of skipping.
 		"Wait", "WaitUntil":
 			pass
 		"EmitEvent":
@@ -330,6 +456,8 @@ func execute_action(action: GyroAction, payload: Dictionary) -> void:
 				return
 			system.execute(action, payload)
 
+## Runs a custom block body inside its own parameter frame (`$param.*`).
+## Depth-limited so recursive block graphs degrade instead of hanging.
 func _execute_custom(action: GyroAction, payload: Dictionary) -> void:
 	var id := str(action.type).substr(7)
 	if _custom_depth >= 8:
@@ -355,6 +483,23 @@ func _execute_custom(action: GyroAction, payload: Dictionary) -> void:
 	_custom_depth -= 1
 	_param_stack.pop_back()
 
+#endregion
+
+#region Anchors
+
+## Resolves an anchor to a concrete position and registers it with the host,
+## so window resizes keep the object pinned to its screen point.
+func apply_anchor(node: Node, obj_name: String, anchor: String, base_pos: Vector2) -> Vector2:
+	var gh := host as GyroEventHost
+	if gh == null:
+		return base_pos
+	if anchor == "" or anchor == "free":
+		gh.unregister_anchor(obj_name)
+		return base_pos
+	gh.register_anchor(obj_name, anchor)
+	gh.set_anchor_offset(obj_name, base_pos)
+	return gh.anchor_local(node, anchor) + base_pos
+
 func _action_set_anchor(action: GyroAction, payload: Dictionary) -> void:
 	var target := _node_from_value(_resolve_value(action.data.get("node", ""), payload))
 	if target == null or not (target is Node2D):
@@ -368,16 +513,16 @@ func _action_set_anchor(action: GyroAction, payload: Dictionary) -> void:
 		node_2d.set_meta("gyro_anchor_offset", Vector2.ZERO)
 		host.unregister_anchor(node_2d.name)
 		return
-	var vp_size: Vector2 = host.get_viewport_rect().size
-	var off: Variant = host.world_offset
-	if node_2d.get_parent() == host.get_stage():
-		off = host.get_stage().position
-	var anchor_pt: Vector2 = host.anchor_point(vp_size, anchor) - off
+	var anchor_pt: Vector2 = host.anchor_local(node_2d, anchor)
 	node_2d.set_meta("gyro_anchor", anchor)
 	node_2d.set_meta("gyro_anchor_offset", Vector2.ZERO)
 	host.register_anchor(node_2d.name, anchor)
 	host.set_anchor_offset(node_2d.name, Vector2.ZERO)
 	node_2d.position = anchor_pt
+
+#endregion
+
+#region Physics, timers & logging forwarding
 
 func step_physics(delta: float) -> void:
 	if physics_system != null:
@@ -406,7 +551,18 @@ func disable_timing() -> void:
 
 func on_timer_fired(timer_name: String) -> void:
 	if timer_system != null:
-		timer_system.on_timer_fired(timer_name)	
+		timer_system.on_timer_fired(timer_name)
+
+## Routes diagnostics to [member print_handler] (test sink / log viewer).
+func _debug(text: String) -> void:
+	if print_handler.is_valid():
+		print_handler.call(text)
+	else:
+		print(text)
+
+#endregion
+
+#region Project access
 
 func _get_project() -> GyroProject:
 	var gyro_host := host as GyroEventHost
@@ -430,10 +586,17 @@ func _project_path() -> String:
 		return proj.resource_path
 	return ""
 
+#endregion
+
+#region Node lookup
+
+## Drops every cached name->Node mapping; called on create/delete/reparent.
 func invalidate_node_cache() -> void:
 	_node_cache_dirty = true
 	_node_cache.clear()
 
+## Resolves a node by name anywhere under Stage/StageUI. Results are cached
+## until [method invalidate_node_cache]; freed entries self-heal on next call.
 func _get_target_node(node_path: String) -> Node:
 	if host == null:
 		return null
@@ -466,6 +629,7 @@ func _get_target_node(node_path: String) -> Node:
 			return in_ui
 	return null
 
+## Cap for the recursive name search: misses on deep trees must not eat frames.
 const MAX_FIND_DEPTH := 20
 
 func _find_by_name(node: Node, node_name: String, depth: int = 0) -> Node:
@@ -478,7 +642,7 @@ func _find_by_name(node: Node, node_name: String, depth: int = 0) -> Node:
 		if r != null:
 			return r
 	return null
-	
+
 func _get_stage() -> Node:
 	if host == null:
 		return null
@@ -494,12 +658,16 @@ func _get_stage_ui() -> Control:
 		return ui as Control
 	return null
 
+## Accepts live node references (from variables) as well as plain names.
+## Freed nodes resolve to null instead of crashing callers.
 func _node_from_value(value: Variant) -> Node:
 	if value is Node:
 		var node := value as Node
 		return node if is_instance_valid(node) else null
 	return _get_target_node(str(value))
 
+## Nulls every variable still pointing at a deleted node, so stale refs
+## never resurrect pooled nodes.
 func forget_node(node: Node) -> void:
 	for key in variables.keys():
 		var v = variables[key]
@@ -512,6 +680,15 @@ func _name_from_value(value: Variant) -> String:
 		return (value as Node).name
 	return str(value)
 
+#endregion
+
+#region Value resolution & expressions
+
+## Resolves any field value with this precedence:
+## 1. full reference (`$var.x`, `$payload.x`, `$param.x`) -> raw value;
+## 2. expression (`=…`, contains `(`, or operators mixed with refs) -> evaluated;
+## 3. partial refs inside a string -> interpolation;
+## 4. everything else -> returned as-is.
 func _resolve_value(value: Variant, payload: Dictionary) -> Variant:
 	if value is String:
 		var text := str(value)
@@ -557,6 +734,8 @@ static func _has_operators(text: String) -> bool:
 			return true
 	return false
 
+## Replaces `$var.*` / `$payload.*` occurrences inside a string. Longest
+## matches go first so `$var.hp` is not clobbered by a `$var.h` prefix.
 func _interpolate(text: String, payload: Dictionary) -> String:
 	if not (text.contains("$var.") or text.contains("$payload.")):
 		return text
@@ -603,16 +782,18 @@ func _to_bool(value: Variant) -> bool:
 		return t == "true" or t == "1" or t == "yes" or t == "да"
 	return false
 
+## Extra function table exposed to expressions: screen/pointer helpers,
+## object probes and time sources.
 func _expr_extra(name: String, args: Array) -> Variant:
 	var gh := host as GyroEventHost
 	match name:
 		"screen_w", "screen_x":
 			if gh != null:
-				return gh.get_viewport_rect().size.x
+				return gh.anchor_space().x
 			return 0.0
 		"screen_h", "screen_y":
 			if gh != null:
-				return gh.get_viewport_rect().size.y
+				return gh.anchor_space().y
 			return 0.0
 		"design_w":
 			if gh != null:
@@ -632,11 +813,11 @@ func _expr_extra(name: String, args: Array) -> Variant:
 			return 0.0
 		"center_x":
 			if gh != null:
-				return gh.get_viewport_rect().size.x * 0.5 - gh.stage_shift().x
+				return gh.anchor_space().x * 0.5 - (0.0 if gh.embed_mode else gh.stage_shift().x)
 			return 0.0
 		"center_y":
 			if gh != null:
-				return gh.get_viewport_rect().size.y * 0.5 - gh.stage_shift().y
+				return gh.anchor_space().y * 0.5 - (0.0 if gh.embed_mode else gh.stage_shift().y)
 			return 0.0
 		"pointer_x":
 			if gh != null:
@@ -653,7 +834,6 @@ func _expr_extra(name: String, args: Array) -> Variant:
 		"obj_x", "obj_y", "obj_w", "obj_h", "obj_rot", "dist", "angle_to", "exists", "vel_x", "vel_y":
 			return _expr_object_fn(name, args)
 	return null
-
 
 func _expr_object_fn(name: String, args: Array) -> Variant:
 	if args.size() < 1:
@@ -691,20 +871,16 @@ func _expr_object_fn(name: String, args: Array) -> Variant:
 			return d.length() if name == "dist" else rad_to_deg(d.angle())
 	return null
 
+#endregion
+
+#region Media & color refs
+
 func _parse_color(text: String) -> Color:
 	if text.begins_with("#"):
 		return Color(text)
 	return Color.WHITE
 
-static func sanitize_node_name(raw: String) -> String:
-	var clean := raw.strip_edges()
-	for ch in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"]:
-		clean = clean.replace(ch, "_")
-	clean = clean.replace(" ", "_")
-	if clean == "":
-		clean = "object"
-	return clean
-
+## Resolves a sprite reference (asset name or id) to a loaded texture.
 func _load_texture_ref(texture_ref: String) -> Texture2D:
 	var stored_path := texture_ref
 	var project := _get_project()
@@ -719,6 +895,7 @@ func _load_texture_ref(texture_ref: String) -> Texture2D:
 		return null
 	return GyroMedia.load_texture(resolved)
 
+## Resolves a font reference (asset name or id) to a loaded [Font].
 func _load_font_ref(font_ref: String) -> Font:
 	var stored_path := font_ref
 	var project := _get_project()
@@ -741,12 +918,23 @@ func _load_font_ref(font_ref: String) -> Font:
 			return ff
 	return null
 
-func _debug(text: String) -> void:
-	if print_handler.is_valid():
-		print_handler.call(text)
-	else:
-		print(text)
+#endregion
 
+#region Lifecycle
+
+## Normalises user-provided names into tree-safe identifiers: strips
+## NodePath- and filesystem-hostile characters plus spaces.
+static func sanitize_node_name(raw: String) -> String:
+	var clean := raw.strip_edges()
+	for ch in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"]:
+		clean = clean.replace(ch, "_")
+	clean = clean.replace(" ", "_")
+	if clean == "":
+		clean = "object"
+	return clean
+
+## Cancels live sequences and cleans every subsystem. Called by the host on
+## tree exit and before each restart; after this the runtime is inert.
 func shutdown() -> void:
 	_shutdown = true
 	for sv in _sequences.duplicate():
@@ -756,8 +944,12 @@ func shutdown() -> void:
 	_sequences.clear()
 	_blocking_cache.clear()
 	_blocking_custom.clear()
-	for system in [event_system, object_system, physics_system, audio_system,
+	for system in [
+		event_system, object_system, physics_system, audio_system,
 		camera_system, tween_system, timer_system, tag_system,
-		variable_system, widget_system, io_system, ui_system, particle_system]:
+		variable_system, widget_system, io_system, ui_system, particle_system,
+	]:
 		if system != null:
 			system.cleanup()
+
+#endregion

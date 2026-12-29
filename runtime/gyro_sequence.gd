@@ -1,13 +1,30 @@
+## Coroutine runner for a linear list of actions.
+##
+## Every rule body, flow pocket and `Parallel` branch lives in its own
+## sequence: non-blocking actions execute in place, blocking ones
+## (Wait / flows / custom blocks) suspend [_walk]. Sequences register
+## themselves in [GyroEventRuntime] so a shutdown can cancel them all.
 class_name GyroSequence
 extends RefCounted
 
 var runtime: GyroEventRuntime
 var actions: Array = []
+## Event payload shared by the whole run (`$payload.*`).
 var payload: Dictionary = {}
+## Parameter frame pushed while this sequence runs (`$param.*`).
 var params: Dictionary = {}
+## Resume cursor; survives across awaits.
 var index := 0
 var cancelled := false
+## Flipped once [_walk] finishes; lets `Parallel` join children safely.
+var done := false
 
+signal completed
+
+#region Helpers
+
+## Normalises raw block storage (live GyroAction instances or plain
+## dictionaries straight from JSON) into a runnable action list.
 static func to_actions(blocks: Variant) -> Array:
 	var out: Array = []
 	if not (blocks is Array):
@@ -25,16 +42,27 @@ static func to_actions(blocks: Variant) -> Array:
 			out.append(a)
 	return out
 
+#endregion
+
+#region Lifecycle
+
 func run() -> void:
 	await _walk()
+	done = true
+	completed.emit()
 	if runtime != null:
 		runtime._release_sequence(self)
 
 func cancel() -> void:
 	cancelled = true
 
+## True when execution must stop: cancelled, orphaned, or runtime is down.
 func _dead() -> bool:
 	return cancelled or runtime == null or runtime._shutdown
+
+#endregion
+
+#region Parameter frame
 
 func _push() -> void:
 	if not params.is_empty():
@@ -44,12 +72,19 @@ func _pop() -> void:
 	if not params.is_empty():
 		runtime._param_stack.pop_back()
 
+## Resolves a field value inside this sequence's parameter frame.
 func _resolve(value: Variant) -> Variant:
 	_push()
 	var r = runtime._resolve_value(value, payload)
 	_pop()
 	return r
 
+#endregion
+
+#region Dispatch
+
+## Main loop. Blocking actions suspend the coroutine; everything else runs
+## synchronously so simple rules cost zero awaits.
 func _walk() -> void:
 	while index < actions.size():
 		if _dead():
@@ -85,6 +120,8 @@ func _run_blocking(a: GyroAction) -> void:
 			await _for_each(a)
 		"LoopRange":
 			await _loop_range(a)
+		"Parallel":
+			await _run_parallel(a)
 		_:
 			if str(a.type).begins_with("custom:"):
 				await _run_custom(a)
@@ -93,6 +130,12 @@ func _run_blocking(a: GyroAction) -> void:
 				runtime.execute_action(a, payload)
 				_pop()
 
+#endregion
+
+#region Flow implementations
+
+## Fast path: a body without blocking children runs synchronously.
+## Otherwise the body is delegated to a child sequence so awaits stay legal.
 func _run_body(body: Array) -> void:
 	if body.is_empty():
 		return
@@ -107,6 +150,7 @@ func _run_body(body: Array) -> void:
 	var child: Variant = runtime.spawn_sequence(body, payload, params)
 	await child.run()
 
+## Polls the condition once per frame; `timeout == 0` means wait forever.
 func _wait_until(a: GyroAction) -> void:
 	var cond := str(_resolve(a.data.get("condition", "true")))
 	var timeout := runtime._to_float(_resolve(a.data.get("timeout", 0.0)))
@@ -120,6 +164,7 @@ func _wait_until(a: GyroAction) -> void:
 			return
 		elapsed += await runtime.next_frame()
 
+## Iterates a snapshot, so mutating the table inside the loop is safe.
 func _for_each(a: GyroAction) -> void:
 	var t_name := str(_resolve(a.data.get("name", "")))
 	if not runtime.tables.has(t_name):
@@ -140,6 +185,7 @@ func _for_each(a: GyroAction) -> void:
 			runtime.variables[key_var] = k
 		await _run_body(body)
 		i += 1
+		# Frame budget guard: long loops must not freeze the render thread.
 		if i % 100 == 0:
 			if not runtime.can_await():
 				break
@@ -177,6 +223,33 @@ func _loop_range(a: GyroAction) -> void:
 	if variable_name != "":
 		runtime.variables[variable_name] = prev
 
+## Children run concurrently, each in its own sequence. Without `nowait`
+## the parent joins them via [signal completed]; `done` skips already
+## finished children so the join never hangs.
+func _run_parallel(a: GyroAction) -> void:
+	var body := to_actions(a.data.get("blocks", []))
+	if body.is_empty():
+		return
+	var nowait := runtime._to_bool(_resolve(a.data.get("nowait", false)))
+	var seqs: Array = []
+	for b in body:
+		if _dead():
+			return
+		var child := runtime.spawn_sequence([b], payload, params)
+		seqs.append(child)
+		child.run()
+	if nowait:
+		return
+	for sv in seqs:
+		var seq := sv as GyroSequence
+		if seq == null or seq.done:
+			continue
+		if not runtime.can_await():
+			return
+		await seq.completed
+
+## Expands a custom block: binds field values as the parameter frame and
+## runs the block body as a child sequence. Depth is capped in the runtime.
 func _run_custom(a: GyroAction) -> void:
 	var id := str(a.type).substr(7)
 	var def := GyroCustomRegistry.find_block(runtime._get_project(), id)
@@ -194,3 +267,5 @@ func _run_custom(a: GyroAction) -> void:
 	var child: Variant = runtime.spawn_sequence(def.body, payload, p)
 	await child.run()
 	runtime._custom_depth -= 1
+
+#endregion

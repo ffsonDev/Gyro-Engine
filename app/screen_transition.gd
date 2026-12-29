@@ -1,3 +1,11 @@
+## Cross-screen and dialog animation choreography.
+##
+## Screens swap with a fade + vertical slide (old exits upward, new enters
+## from below); dialogs scale-fade with a spring; lists can cascade via
+## [method stagger_children]. All durations come from [DesignTokens].
+##
+## FIXME: [_transition_overlay] is created and parented but never animated —
+## screens animate themselves, so the overlay is currently dead weight.
 class_name ScreenTransition
 extends RefCounted
 
@@ -14,10 +22,13 @@ func setup(root: Control) -> void:
 	_transition_overlay.z_index = 100
 	_root.add_child(_transition_overlay)
 
+#region Screens
+
+## Animates old out and new in. With no old screen the new one just appears
+## (first launch, player boot).
 func show_screen(new_screen: Control, old_screen: Control = null) -> void:
 	if old_screen == new_screen:
 		return
-
 	if old_screen != null:
 		_animate_out(old_screen)
 		new_screen.visible = true
@@ -27,6 +38,8 @@ func show_screen(new_screen: Control, old_screen: Control = null) -> void:
 	else:
 		new_screen.visible = true
 
+## Fades out and slides up; restores transform/alpha after hiding so the
+## screen is reusable.
 func _animate_out(screen: Control) -> void:
 	if screen == null or not is_instance_valid(screen):
 		return
@@ -50,6 +63,11 @@ func _animate_in(screen: Control) -> void:
 	tw.tween_property(screen, "modulate:a", 1.0, DesignTokens.ANIM_SLOW).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	tw.tween_property(screen, "position:y", 0.0, DesignTokens.ANIM_SLOW).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
+#endregion
+
+#region Dialogs
+
+## Spring-in from 90% scale; used by legacy dialogs that do not own animation.
 func animate_dialog_in(dialog: Control) -> void:
 	if dialog == null or not is_instance_valid(dialog):
 		return
@@ -77,6 +95,11 @@ func animate_dialog_out(dialog: Control) -> void:
 			dialog.modulate.a = 1.0
 	)
 
+#endregion
+
+#region Lists
+
+## Cascading entrance for freshly built rows/cards.
 func stagger_children(parent: Control, delay_per_item: float = 0.04) -> void:
 	if parent == null or not is_instance_valid(parent):
 		return
@@ -92,3 +115,5 @@ func stagger_children(parent: Control, delay_per_item: float = 0.04) -> void:
 			tw.tween_property(c, "modulate:a", 1.0, DesignTokens.ANIM_NORMAL).set_delay(float(i) * delay_per_item).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 			tw.tween_property(c, "position:y", original_y, DesignTokens.ANIM_SLOW).set_delay(float(i) * delay_per_item).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 			i += 1
+
+#endregion

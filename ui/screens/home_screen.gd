@@ -1,3 +1,12 @@
+## Start screen: the project library.
+##
+## Projects are plain `.json` files in [method GyroPaths.projects_dir]; each row
+## is a card with a rounded icon (project icon via shader mask, or a letter
+## fallback), name and a "more" button opening the action panel.
+##
+## Interactions: single tap selects, double tap opens, "more" opens the panel
+## (open / rename / duplicate / delete). Search filters, sort toggles
+## name <-> modified. Create and import live in the header.
 class_name HomeScreen
 extends Control
 
@@ -7,79 +16,75 @@ signal settings_pressed
 
 var projects_dir := ""
 var selected_path := ""
+## Double-tap detection state.
 var last_tap_path := ""
 var last_tap_time := 0
 var _icon_round_shader: Shader
+## 0 = by name, 1 = by last modified.
 var _sort_mode := 1
 var _search_query := ""
 var _search_edit: LineEdit
 var _sort_button: Button
 
+#region Setup & styling
+
 func _ready() -> void:
 	projects_dir = GyroPaths.projects_dir()
 	GyroPaths.ensure_dirs()
-	
 	%Title.add_theme_font_size_override("font_size", GyroUI.fs(30))
 	%Title.add_theme_color_override("font_color", DesignTokens.COLOR_TEXT_PRIMARY)
 	%EmptyTitle.add_theme_font_size_override("font_size", GyroUI.fs(26))
 	%EmptyTitle.add_theme_color_override("font_color", DesignTokens.COLOR_TEXT_SECONDARY)
 	%EmptyHint.add_theme_font_size_override("font_size", GyroUI.fs(14))
 	%EmptyHint.add_theme_color_override("font_color", DesignTokens.COLOR_TEXT_MUTED)
-	
 	%DocButton.pressed.connect(func(): doc_pressed.emit())
 	%SettingsButton.pressed.connect(func(): settings_pressed.emit())
-	
 	%PlusButton.pressed.connect(func():
-		%CreateDialog.open(GyroLang.t("new_project"), GyroLang.t("title_placeholder"), "")
+		%CreateDialog.setup(GyroLang.t("new_project"), GyroLang.t("title_placeholder"), "")
+		%CreateDialog.open()
 	)
-	
 	%ImportButton.pressed.connect(func():
 		var on_selected := func(path: String): _do_import_archive(path)
 		var on_failed := func(message: String): GyroUI.alert(self, GyroLang.t("error"), message)
 		GyroFilePicker.pick_file("other", on_selected, on_failed)
 	)
-	
 	%ProjectPanelOverlay.gui_input.connect(func(event: InputEvent):
 		if GyroUI.is_tap(event):
 			_close_project_panel()
 	)
-	
 	%OpenButton.pressed.connect(func():
 		if selected_path != "":
 			var p := selected_path
 			_close_project_panel()
 			open_requested.emit(p)
 	)
-	
 	%RenameButton.pressed.connect(func():
 		_close_project_panel()
 		if selected_path != "":
-			%RenameDialog.open(GyroLang.t("rename"), GyroLang.t("title_placeholder"), selected_path.get_file().get_basename())
+			%RenameDialog.setup(GyroLang.t("rename"), GyroLang.t("title_placeholder"), selected_path.get_file().get_basename())
+			%RenameDialog.open()
 	)
-	
 	%DuplicateButton.pressed.connect(_duplicate_project)
-	
 	%DeleteButton.pressed.connect(func():
 		_close_project_panel()
 		if selected_path != "":
-			%ConfirmDialog.open(GyroLang.t("delete"), GyroLang.t("delete_project_q") % selected_path.get_file().get_basename(), GyroLang.t("delete"), GyroLang.t("cancel"))
+			%ConfirmDialog.setup(GyroLang.t("delete"), GyroLang.t("delete_project_q") % selected_path.get_file().get_basename(), GyroLang.t("delete"), GyroLang.t("cancel"), true)
+			%ConfirmDialog.open()
 	)
-	
 	%CreateDialog.confirmed_text.connect(_create_project)
 	%RenameDialog.confirmed_text.connect(_rename_project)
 	%ConfirmDialog.confirmed.connect(_do_delete)
-	
+	# Tapping the empty list area clears the selection.
 	%Scroll.gui_input.connect(func(event: InputEvent):
 		if GyroUI.is_tap(event) and selected_path != "":
 			selected_path = ""
 			last_tap_path = ""
 			refresh(false)
 	)
-	
 	var touch_scroll := GyroTouchScroll.new()
 	add_child(touch_scroll)
 	touch_scroll.setup(%Scroll, [%ProjectPanelOverlay, %CreateDialog, %RenameDialog, %ConfirmDialog])
-	
+	# Rounded-corner mask for project icons (TextureRect has no corner radius).
 	var shader_code := "
 shader_type canvas_item;
 uniform vec2 size;
@@ -94,13 +99,32 @@ void fragment() {
 }"
 	_icon_round_shader = Shader.new()
 	_icon_round_shader.code = shader_code
-
 	_build_search_and_sort()
 	apply_lang()
 	_animate_in()
 	refresh()
 	GyroUI.apply_background(self)
 	GyroUI.apply_glass_style(%ProjectPanel)
+	_apply_dialog_styles()
+
+func _apply_dialog_styles() -> void:
+	DialogStyles.style_field(%SearchEdit)
+	DialogStyles.style_button(%SortButton)
+	DialogStyles.style_button(%OpenButton, "primary")
+	DialogStyles.style_button(%RenameButton)
+	DialogStyles.style_button(%DuplicateButton)
+	DialogStyles.style_button(%DeleteButton, "danger")
+	DialogStyles.style_button(%PlusButton)
+	DialogStyles.style_button(%ImportButton)
+	for b in [%OpenButton, %RenameButton, %DuplicateButton, %DeleteButton]:
+		b.custom_minimum_size = Vector2(0, GyroUI.sz(56))
+	for b in [%PlusButton, %ImportButton]:
+		b.custom_minimum_size = Vector2(0, GyroUI.sz(72))
+		b.expand_icon = false
+		b.add_theme_constant_override("icon_max_width", GyroUI.fs(45))
+		b.add_theme_color_override("icon_normal_color", DesignTokens.COLOR_TEXT_SECONDARY)
+		b.add_theme_color_override("icon_hover_color", DesignTokens.COLOR_TEXT_PRIMARY)
+		b.add_theme_color_override("icon_pressed_color", DesignTokens.COLOR_TEXT_PRIMARY)
 
 func _animate_in() -> void:
 	modulate.a = 0.0
@@ -116,6 +140,12 @@ func apply_lang() -> void:
 	%DuplicateButton.text = GyroLang.t("duplicate")
 	%DeleteButton.text = GyroLang.t("delete")
 
+#endregion
+
+#region List rendering
+
+## Rebuilds the card list. Files with a dot in the base name are skipped:
+## those are backups/tmp siblings, not projects.
 func refresh(animate := true) -> void:
 	GyroUI.clear_children(%ListVBox)
 	%ListVBox.add_theme_constant_override("separation", DesignTokens.SPACING_MD)
@@ -136,21 +166,17 @@ func refresh(animate := true) -> void:
 			var path := projects_dir + str(file)
 			var mod_time := FileAccess.get_modified_time(path)
 			projects.append({"path": path, "file": str(file), "mod_time": mod_time})
-
 		match _sort_mode:
 			0: # Name
 				projects.sort_custom(func(a, b): return a.file < b.file)
 			1: # Last modified
 				projects.sort_custom(func(a, b): return a.mod_time > b.mod_time)
-
 		if _search_query != "":
 			var q := _search_query.to_lower()
 			projects = projects.filter(func(p): return p.file.to_lower().contains(q))
-
 		for p in projects:
 			_add_row(p.file)
 			count += 1
-			
 	%EmptyState.visible = count == 0
 	if count > 0 and animate:
 		GyroUI.stagger_children(%ListVBox, 0.05)
@@ -161,20 +187,16 @@ func _add_row(file: String) -> void:
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	card.custom_minimum_size = Vector2(0, GyroUI.sz(90))
-	
 	var style := GyroUI.row_style(path == selected_path)
 	card.add_theme_stylebox_override("panel", style)
-	
 	var hover_style := GyroUI.row_style(false).duplicate() as StyleBoxFlat
 	hover_style.bg_color = DesignTokens.COLOR_SURFACE_2
 	card.set_meta("hover_style", hover_style)
 	card.set_meta("normal_style", style)
-	
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", DesignTokens.SPACING_MD)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	card.add_child(row)
-	
 	var icon_panel := PanelContainer.new()
 	icon_panel.custom_minimum_size = Vector2(GyroUI.sz(60), GyroUI.sz(60))
 	icon_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -184,7 +206,6 @@ func _add_row(file: String) -> void:
 	icon_style.set_corner_radius_all(DesignTokens.RADIUS_MD)
 	icon_panel.add_theme_stylebox_override("panel", icon_style)
 	row.add_child(icon_panel)
-	
 	var project_icon := _load_project_icon(path)
 	var icon_node: Node
 	if project_icon != null:
@@ -210,14 +231,12 @@ func _add_row(file: String) -> void:
 		icon_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		icon_node = icon_label
 	icon_panel.add_child(icon_node)
-	
 	var info_vbox := VBoxContainer.new()
 	info_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	info_vbox.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	info_vbox.add_theme_constant_override("separation", 4)
 	row.add_child(info_vbox)
 	info_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	
 	var name_label := Label.new()
 	name_label.text = file.get_basename()
 	name_label.add_theme_font_size_override("font_size", GyroUI.fs(20))
@@ -227,19 +246,16 @@ func _add_row(file: String) -> void:
 	name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	info_vbox.add_child(name_label)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	
 	var more_wrap := CenterContainer.new()
 	more_wrap.custom_minimum_size = Vector2(GyroUI.sz(48), GyroUI.sz(48))
 	more_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	more_wrap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(more_wrap)
-	
 	var more_btn := GyroUI.icon_button("res://ui/icons/more.svg", GyroUI.fs(24), 8)
 	more_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	more_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	more_btn.pressed.connect(func(): _on_more_tapped(path))
 	more_wrap.add_child(more_btn)
-	
 	%ListVBox.add_child(card)
 	GyroUI.attach_tap(card, func(): _on_row_tapped(path))
 	card.mouse_entered.connect(func():
@@ -282,6 +298,10 @@ func _update_sort_button_text() -> void:
 		1: text += GyroLang.t("sort_modified")
 	_sort_button.text = text
 
+#endregion
+
+#region Row & panel interactions
+
 func _on_row_tapped(path: String) -> void:
 	var now := Time.get_ticks_msec()
 	if last_tap_path == path and now - last_tap_time < 400:
@@ -297,6 +317,7 @@ func _on_more_tapped(path: String) -> void:
 	selected_path = path
 	_open_project_panel()
 
+## Registered with DialogService so back/Escape closes the panel first.
 func _open_project_panel() -> void:
 	if selected_path == "":
 		%PanelTitle.text = GyroLang.t("create")
@@ -304,11 +325,19 @@ func _open_project_panel() -> void:
 		%PanelTitle.text = GyroLang.t("project_prefix") + selected_path.get_file().get_basename()
 	%ProjectPanelOverlay.visible = true
 	%ProjectPanel.visible = true
+	DialogService.register_popup(%ProjectPanel, _close_project_panel)
 
 func _close_project_panel() -> void:
 	%ProjectPanelOverlay.visible = false
 	%ProjectPanel.visible = false
+	DialogService.unregister_popup(%ProjectPanel)
 
+#endregion
+
+#region Mutations
+
+## Package name is derived from the project name with Java-identifier rules
+## (same normalization as GyroProjectSettings.auto_fill).
 func _create_project(name_text: String) -> void:
 	var clean := GyroUI.sanitize_name(name_text)
 	if GyroUI.is_bad_name(clean):
@@ -333,12 +362,15 @@ func _create_project(name_text: String) -> void:
 	if sanitized == "":
 		sanitized = "app"
 	proj.settings.package_name = "com.example." + sanitized
+	proj.ensure_scene()
 	if GyroProjectJSON.save_to_file(proj, path):
 		selected_path = path
 		refresh(false)
 	else:
 		GyroUI.alert(self, GyroLang.t("error"), GyroLang.t("create_failed"))
 
+## Renames the json AND moves `.files` / `.backups` siblings, rolling back
+## each step if a later rename fails so the project never ends up half-moved.
 func _rename_project(name_text: String) -> void:
 	if selected_path == "":
 		return
@@ -381,6 +413,7 @@ func _rename_project(name_text: String) -> void:
 			DirAccess.rename_absolute(new_dir, old_dir)
 		GyroUI.alert(self, GyroLang.t("error"), GyroLang.t("rename_failed"))
 		return
+	# Per-screen UI state files follow the project base name.
 	for suffix in [".structure_ui.json", ".resources_ui.json"]:
 		var old_ui: String = selected_path.get_basename() + suffix
 		if FileAccess.file_exists(old_ui):
@@ -413,6 +446,7 @@ func _duplicate_project() -> void:
 	_close_project_panel()
 	refresh(false)
 
+## Deletes the json plus its `.files`, `.backups` and per-screen UI states.
 func _do_delete() -> void:
 	if selected_path != "":
 		_remove_dir_recursive(_files_dir_for_path(selected_path))
@@ -423,6 +457,73 @@ func _do_delete() -> void:
 		selected_path = ""
 		_close_project_panel()
 		refresh(false)
+
+#endregion
+
+#region Import
+
+## Accepts both a raw project `.json` (copied in, name de-duplicated) and a
+## `.gyroproj` archive (unpacked by GyroProjectArchive). Temp picker copies are
+## removed after use.
+func _do_import_archive(path: String) -> void:
+	if path.ends_with(".json"):
+		var loaded := GyroProjectJSON.load_from_file(path)
+		var name := ""
+		if loaded != null and loaded.settings != null and loaded.settings.app_name != "":
+			name = GyroUI.sanitize_name(loaded.settings.app_name)
+		if name == "" or GyroUI.is_bad_name(name):
+			var file_base := path.get_file().get_basename()
+			var m := RegEx.create_from_string("^imported_\\d+_(.+)$").search(file_base)
+			if m != null:
+				name = GyroUI.sanitize_name(m.get_string(1))
+			else:
+				name = file_base
+		var base := name
+		var i := 1
+		while FileAccess.file_exists(projects_dir + base + ".json"):
+			base = name + "_" + str(i)
+			i += 1
+		var copy_err := DirAccess.copy_absolute(path, projects_dir + base + ".json")
+		if copy_err != OK:
+			GyroUI.alert(self, GyroLang.t("error"), GyroLang.t("import_failed"))
+			return
+		var src_files := path.get_basename() + ".files"
+		if DirAccess.dir_exists_absolute(src_files):
+			_copy_dir_recursive(src_files, projects_dir + base + ".files")
+		if path.begins_with("user://imported"):
+			DirAccess.remove_absolute(path)
+		refresh(false)
+		return
+	var raw_name := GyroProjectArchive.read_project_name(path)
+	var base := GyroUI.sanitize_name(raw_name) if raw_name != "" else ""
+	if base == "" or GyroUI.is_bad_name(base):
+		var file_base := path.get_file().get_basename()
+		var m := RegEx.create_from_string("^imported_\\d+_(.+)$").search(file_base)
+		if m != null:
+			base = GyroUI.sanitize_name(m.get_string(1))
+		else:
+			base = file_base
+	if base.ends_with(".gyroproj"):
+		base = base.substr(0, base.length() - 9)
+	base = GyroUI.sanitize_name(base)
+	if base == "" or GyroUI.is_bad_name(base):
+		base = "imported"
+	var candidate := base
+	var i := 1
+	while FileAccess.file_exists(projects_dir + candidate + ".json"):
+		candidate = base + "_" + str(i)
+		i += 1
+	var result := GyroProjectArchive.import_project(path, projects_dir, candidate)
+	if result == "":
+		GyroUI.alert(self, GyroLang.t("error"), GyroLang.t("import_failed"))
+		return
+	if path.begins_with("user://imported_"):
+		DirAccess.remove_absolute(path)
+	refresh(false)
+
+#endregion
+
+#region Helpers
 
 func _files_dir_for_path(project_path: String) -> String:
 	return project_path.replace("\\", "/").get_basename() + ".files"
@@ -455,62 +556,7 @@ func _copy_dir_recursive(src_abs: String, dst_abs: String) -> bool:
 			return false
 	return true
 
-func _do_import_archive(path: String) -> void:
-	if path.ends_with(".json"):
-		var loaded := GyroProjectJSON.load_from_file(path)
-		var name := ""
-		if loaded != null and loaded.settings != null and loaded.settings.app_name != "":
-			name = GyroUI.sanitize_name(loaded.settings.app_name)
-		if name == "" or GyroUI.is_bad_name(name):
-			var file_base := path.get_file().get_basename()
-			var m := RegEx.create_from_string("^imported_\\d+_(.+)$").search(file_base)
-			if m != null:
-				name = GyroUI.sanitize_name(m.get_string(1))
-			else:
-				name = file_base
-		var base := name
-		var i := 1
-		while FileAccess.file_exists(projects_dir + base + ".json"):
-			base = name + "_" + str(i)
-			i += 1
-		var copy_err := DirAccess.copy_absolute(path, projects_dir + base + ".json")
-		if copy_err != OK:
-			GyroUI.alert(self, GyroLang.t("error"), GyroLang.t("import_failed"))
-			return
-		var src_files := path.get_basename() + ".files"
-		if DirAccess.dir_exists_absolute(src_files):
-			_copy_dir_recursive(src_files, projects_dir + base + ".files")
-		if path.begins_with("user://imported_"):
-			DirAccess.remove_absolute(path)
-		refresh(false)
-		return
-	var raw_name := GyroProjectArchive.read_project_name(path)
-	var base := GyroUI.sanitize_name(raw_name) if raw_name != "" else ""
-	if base == "" or GyroUI.is_bad_name(base):
-		var file_base := path.get_file().get_basename()
-		var m := RegEx.create_from_string("^imported_\\d+_(.+)$").search(file_base)
-		if m != null:
-			base = GyroUI.sanitize_name(m.get_string(1))
-		else:
-			base = file_base
-	if base.ends_with(".gyroproj"):
-		base = base.substr(0, base.length() - 9)
-	base = GyroUI.sanitize_name(base)
-	if base == "" or GyroUI.is_bad_name(base):
-		base = "imported"
-	var candidate := base
-	var i := 1
-	while FileAccess.file_exists(projects_dir + candidate + ".json"):
-		candidate = base + "_" + str(i)
-		i += 1
-	var result := GyroProjectArchive.import_project(path, projects_dir, candidate)
-	if result == "":
-		GyroUI.alert(self, GyroLang.t("error"), GyroLang.t("import_failed"))
-		return
-	if path.begins_with("user://imported_"):
-		DirAccess.remove_absolute(path)
-	refresh(false)
-
+## Project icon without loading the whole document (peek + resolve + cache).
 func _load_project_icon(project_path: String) -> Texture2D:
 	var icon_path := GyroProjectJSON.peek_icon_path(project_path)
 	if icon_path == "":
@@ -519,3 +565,5 @@ func _load_project_icon(project_path: String) -> Texture2D:
 	if resolved == "" or not FileAccess.file_exists(resolved):
 		return null
 	return GyroMedia.load_texture(resolved)
+
+#endregion

@@ -1,10 +1,33 @@
+## Texture processing pipelines.
+##
+## Two distinct jobs:
+## 1. [method process_sprite_file] — import time: downscale oversized images
+##    and convert raster sprites to WebP inside the project's `.files/` tree;
+## 2. [method build_gtx_file] / [method load_gtx_texture] — export time:
+##    write and read an ETC2-compressed `.gtx` sidecar so mobile builds ship
+##    GPU-ready textures instead of decoding PNGs at runtime.
+##
+## The `.gtx` container is deliberately trivial: magic + w + h + Image.Format
+## + raw compressed bytes (see [method load_gtx_texture]).
 class_name GyroTextureCodec
 extends RefCounted
 
 const MAGIC := "GYROTEX1"
+## Images larger than this are downscaled on import (mobile memory guard).
 const MAX_DIM := 2048
 const WEBP_QUALITY := 0.85
 
+#region Import pipeline
+
+## Returns {"ok": bool, "new_path": String}; an empty new_path means "keep the
+## original file as-is".
+## Rules:
+## - SVG is never touched (vector, tiny);
+## - images above MAX_DIM are Lanczos-downscaled first;
+## - WebP is only adopted when it actually wins on bytes (lossless for
+##   untouched PNGs, lossy otherwise);
+## - on success the source file is replaced in place — acceptable because
+##  `.files/` content is project-owned, not the user's original upload.
 static func process_sprite_file(abs_path: String) -> Dictionary:
 	var ext := abs_path.get_extension().to_lower()
 	if ext == "svg":
@@ -35,12 +58,19 @@ static func process_sprite_file(abs_path: String) -> Dictionary:
 	if nf != null:
 		new_len = nf.get_length()
 		nf.close()
+	# Never trade quality for nothing: if WebP is not smaller, keep original.
 	if not changed and orig_len >= 0 and new_len >= orig_len:
 		DirAccess.remove_absolute(dst)
 		return {"ok": true, "new_path": ""}
 	DirAccess.remove_absolute(abs_path)
 	return {"ok": true, "new_path": dst}
 
+#endregion
+
+#region Export pipeline (.gtx)
+
+## Compresses to ETC2/ASTC and stores the raw GPU-ready image.
+## Dimensions are padded to multiples of 4 because ETC2 works in 4x4 blocks.
 static func build_gtx_file(src_abs: String, dst_abs: String) -> bool:
 	var img := Image.new()
 	if img.load(src_abs) != OK:
@@ -68,6 +98,8 @@ static func build_gtx_file(src_abs: String, dst_abs: String) -> bool:
 	f.close()
 	return true
 
+## Constant names differ between engine builds; probe instead of hardcoding.
+## Returns -1 when no ETC2 path exists (desktop editors without the constant).
 static func _etc2_compress_mode() -> int:
 	if ClassDB.class_has_integer_constant("Image", "COMPRESS_ETC2_ASTC"):
 		return ClassDB.class_get_integer_constant("Image", "COMPRESS_ETC2_ASTC")
@@ -75,6 +107,8 @@ static func _etc2_compress_mode() -> int:
 		return ClassDB.class_get_integer_constant("Image", "COMPRESS_ETC2")
 	return -1
 
+## Rebuilds an Image from the stored format enum; the format value is trusted
+## because the sidecar is written by this same codec.
 static func load_gtx_texture(path: String) -> Texture2D:
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
@@ -93,3 +127,5 @@ static func load_gtx_texture(path: String) -> Texture2D:
 	if img.get_width() == 0:
 		return null
 	return ImageTexture.create_from_image(img)
+
+#endregion

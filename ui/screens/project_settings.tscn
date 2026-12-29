@@ -1,9 +1,9 @@
-[gd_scene format=3 uid="uid://br06eblmpwdbc"]
+[gd_scene load_steps=3 format=3 uid="uid://br06eblmpwdbc"]
 
 [ext_resource type="Script" uid="uid://3cnnekepk6qf" path="res://ui/screens/project_settings.gd" id="1"]
 [ext_resource type="Texture2D" uid="uid://dv86g7sasfedj" path="res://ui/icons/arrow_left.svg" id="2"]
 
-[node name="ProjectSettings" type="Control" unique_id=70183138]
+[node name="ProjectSettings" type="Control"]
 layout_mode = 3
 anchors_preset = 15
 anchor_right = 1.0
@@ -12,272 +12,86 @@ grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1")
 
-[node name="Background" type="ColorRect" parent="." unique_id=1528460615]
+[node name="Background" type="ColorRect" parent="."]
 layout_mode = 0
 anchor_right = 1.0
 anchor_bottom = 1.0
-color = Color(0.13, 0.14, 0.16, 1)
+color = Color(0.059, 0.067, 0.082, 1)
 
-[node name="Root" type="VBoxContainer" parent="." unique_id=1864711973]
+[node name="Root" type="VBoxContainer" parent="."]
 layout_mode = 0
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = 20.0
-offset_top = 16.0
-offset_right = -20.0
-offset_bottom = -16.0
-theme_override_constants/separation = 12
+offset_left = 16.0
+offset_top = 12.0
+offset_right = -16.0
+offset_bottom = -12.0
+theme_override_constants/separation = 10
 
-[node name="Header" type="HBoxContainer" parent="Root" unique_id=1306793889]
+[node name="Header" type="HBoxContainer" parent="Root"]
 layout_mode = 2
 theme_override_constants/separation = 10
 
-[node name="BackButton" type="Button" parent="Root/Header" unique_id=388488391]
+[node name="BackButton" type="Button" parent="Root/Header"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(50, 50)
+custom_minimum_size = Vector2(46, 46)
 layout_mode = 2
-theme_override_constants/icon_max_width = 35
+theme_override_constants/icon_max_width = 30
 icon = ExtResource("2")
 flat = true
 
-[node name="Title" type="Label" parent="Root/Header" unique_id=302910821]
+[node name="Title" type="Label" parent="Root/Header"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
+clip_text = true
+text_overrun_behavior = 3
 
-[node name="SettingsScroll" type="ScrollContainer" parent="Root" unique_id=310000030]
+[node name="SearchEdit" type="LineEdit" parent="Root"]
+unique_name_in_owner = true
+layout_mode = 2
+clear_button_enabled = true
+
+[node name="Body" type="HBoxContainer" parent="Root"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_constants/separation = 10
+
+[node name="NavPanel" type="PanelContainer" parent="Root/Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(230, 0)
+layout_mode = 2
+size_flags_horizontal = 4
+size_flags_vertical = 3
+
+[node name="NavScroll" type="ScrollContainer" parent="Root/Body/NavPanel"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_vertical = 3
 horizontal_scroll_mode = 0
-vertical_scroll_mode = 3
 
-[node name="SettingsVBox" type="VBoxContainer" parent="Root/SettingsScroll" unique_id=310000031]
+[node name="NavVBox" type="VBoxContainer" parent="Root/Body/NavPanel/NavScroll"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-theme_override_constants/separation = 12
+theme_override_constants/separation = 2
 
-[node name="AppNameRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=41521926]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="AppNameLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/AppNameRow" unique_id=912447541]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="AppNameEdit" type="LineEdit" parent="Root/SettingsScroll/SettingsVBox/AppNameRow" unique_id=1753488289]
+[node name="ContentPanel" type="PanelContainer" parent="Root/Body"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
+size_flags_vertical = 3
 
-[node name="PackageRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=358224858]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="PackageLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/PackageRow" unique_id=137173813]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="PackageEdit" type="LineEdit" parent="Root/SettingsScroll/SettingsVBox/PackageRow" unique_id=1754964352]
+[node name="ContentScroll" type="ScrollContainer" parent="Root/Body/ContentPanel"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
 
-[node name="VersionRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=310000001]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="VersionLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/VersionRow" unique_id=310000002]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="VersionEdit" type="LineEdit" parent="Root/SettingsScroll/SettingsVBox/VersionRow" unique_id=310000003]
+[node name="ContentVBox" type="VBoxContainer" parent="Root/Body/ContentPanel/ContentScroll"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-
-[node name="VersionCodeRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=310000004]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="VersionCodeLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/VersionCodeRow" unique_id=310000005]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="VersionCodeEdit" type="LineEdit" parent="Root/SettingsScroll/SettingsVBox/VersionCodeRow" unique_id=310000006]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-
-[node name="PermsRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=310000007]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="PermsLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/PermsRow" unique_id=310000008]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="PermsButton" type="Button" parent="Root/SettingsScroll/SettingsVBox/PermsRow" unique_id=310000009]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-
-[node name="IconRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=1421772823]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="IconLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/IconRow" unique_id=1148859018]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="IconEdit" type="LineEdit" parent="Root/SettingsScroll/SettingsVBox/IconRow" unique_id=1253329036]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-
-[node name="IconPickButton" type="Button" parent="Root/SettingsScroll/SettingsVBox/IconRow" unique_id=1153427455]
-unique_name_in_owner = true
-layout_mode = 2
-text = "..."
-
-[node name="OrientRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=2064304954]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="OrientLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/OrientRow" unique_id=762308906]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="OrientationOption" type="OptionButton" parent="Root/SettingsScroll/SettingsVBox/OrientRow" unique_id=1255345570]
-unique_name_in_owner = true
-layout_mode = 2
-
-[node name="KeystoreRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=767756919]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="KeystoreLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/KeystoreRow" unique_id=2086230767]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="KeystoreEdit" type="LineEdit" parent="Root/SettingsScroll/SettingsVBox/KeystoreRow" unique_id=1634813400]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-
-[node name="KeystorePickButton" type="Button" parent="Root/SettingsScroll/SettingsVBox/KeystoreRow" unique_id=785220059]
-unique_name_in_owner = true
-layout_mode = 2
-text = "..."
-
-[node name="AliasRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=1677655274]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="AliasLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/AliasRow" unique_id=2144853782]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="AliasEdit" type="LineEdit" parent="Root/SettingsScroll/SettingsVBox/AliasRow" unique_id=12469429]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-
-[node name="PasswordRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=1077120271]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="PasswordLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/PasswordRow" unique_id=963551908]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="PasswordEdit" type="LineEdit" parent="Root/SettingsScroll/SettingsVBox/PasswordRow" unique_id=443782472]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-secret = true
-
-[node name="BuildReleaseRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=310000010]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="BuildReleaseLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/BuildReleaseRow" unique_id=310000011]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="BuildReleaseCheck" type="CheckBox" parent="Root/SettingsScroll/SettingsVBox/BuildReleaseRow" unique_id=310000012]
-unique_name_in_owner = true
-layout_mode = 2
-
-[node name="CompressRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=1264005688]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="CompressLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/CompressRow" unique_id=1484043267]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="CompressCheck" type="CheckBox" parent="Root/SettingsScroll/SettingsVBox/CompressRow" unique_id=345209743]
-unique_name_in_owner = true
-layout_mode = 2
-
-[node name="DebugKsRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=310000013]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="DebugKsLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/DebugKsRow" unique_id=310000014]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="DebugKsEdit" type="LineEdit" parent="Root/SettingsScroll/SettingsVBox/DebugKsRow" unique_id=310000015]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-
-[node name="DebugKsPickButton" type="Button" parent="Root/SettingsScroll/SettingsVBox/DebugKsRow" unique_id=310000016]
-unique_name_in_owner = true
-layout_mode = 2
-text = "..."
-
-[node name="DebugAliasRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=310000017]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="DebugAliasLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/DebugAliasRow" unique_id=310000018]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="DebugAliasEdit" type="LineEdit" parent="Root/SettingsScroll/SettingsVBox/DebugAliasRow" unique_id=310000019]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-
-[node name="DebugPasswordRow" type="HBoxContainer" parent="Root/SettingsScroll/SettingsVBox" unique_id=310000020]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="DebugPasswordLabel" type="Label" parent="Root/SettingsScroll/SettingsVBox/DebugPasswordRow" unique_id=310000021]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-
-[node name="DebugPasswordEdit" type="LineEdit" parent="Root/SettingsScroll/SettingsVBox/DebugPasswordRow" unique_id=310000022]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-secret = true
+theme_override_constants/separation = 10

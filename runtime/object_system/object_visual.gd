@@ -1,3 +1,9 @@
+## Visual mutations for live objects.
+##
+## Covers visibility, opacity, text, color, texture and the three
+## "rebuild the visual" blocks (corner radius, gradient, border) that replace
+## the child visual node in place. Also applies runtime style overrides
+## (SetNodeStyle) and owns object deletion with pool recycling.
 class_name ObjectVisual
 extends RefCounted
 
@@ -9,6 +15,8 @@ func _init(rt: GyroEventRuntime, p: ObjectPool, a: ObjectAABB) -> void:
 	runtime = rt
 	pool = p
 	aabb = a
+
+#region Look & text
 
 func execute_set_visible(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
@@ -30,11 +38,12 @@ func execute_set_font_size(action: GyroAction, payload: Dictionary) -> void:
 	if target == null:
 		return
 	var lb := ObjectUtils.get_label(target)
+	# Widgets created by CreateText are Labels themselves (no child visual).
 	if lb == null and target is Label:
 		lb = target as Label
 	if lb != null:
 		lb.add_theme_font_size_override("font_size", int(runtime._to_float(runtime._resolve_value(action.data.get("size", 24), payload))))
-		aabb.update_aabb(target)
+	aabb.update_aabb(target)
 
 func execute_set_color(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
@@ -50,6 +59,8 @@ func execute_set_color(action: GyroAction, payload: Dictionary) -> void:
 		(visual as Label).add_theme_color_override("font_color", color)
 	elif visual is Polygon2D:
 		(visual as Polygon2D).color = color
+	elif visual is Light2D:
+		(visual as Light2D).color = color
 
 func execute_set_text(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
@@ -68,6 +79,7 @@ func execute_set_text_align(action: GyroAction, payload: Dictionary) -> void:
 		var align := str(runtime._resolve_value(action.data.get("align", "center"), payload))
 		lb.horizontal_alignment = 1 if align == "center" else (2 if align == "right" else 0)
 
+## Swaps the sprite texture; the collision shape follows the new size.
 func execute_set_texture(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	if target == null:
@@ -82,6 +94,12 @@ func execute_set_texture(action: GyroAction, payload: Dictionary) -> void:
 	if runtime.physics_system != null:
 		runtime.physics_system.update_collision_shape(target)
 
+#endregion
+
+#region Shape rebuilds
+
+## Replaces the visual with a rounded-rect polygon (radius > 0) or a plain
+## white sprite, preserving size/color/centering of the old visual.
 func execute_set_corner_radius(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	if target == null:
@@ -96,7 +114,7 @@ func execute_set_corner_radius(action: GyroAction, payload: Dictionary) -> void:
 		if sp.texture != null:
 			w = sp.texture.get_width() * sp.scale.x
 			h = sp.texture.get_height() * sp.scale.y
-			color = sp.modulate
+		color = sp.modulate
 	elif old_visual is Polygon2D:
 		var pg := old_visual as Polygon2D
 		var rect: Rect2 = ObjectUtils.polygon_rect(pg.polygon)
@@ -126,12 +144,7 @@ func execute_set_corner_radius(action: GyroAction, payload: Dictionary) -> void:
 	if runtime.physics_system != null:
 		runtime.physics_system.update_collision_shape(target)
 
-func execute_set_object_meta(action: GyroAction, payload: Dictionary) -> void:
-	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
-	if target == null:
-		return
-	target.set_meta(str(action.data.get("key", "")), runtime._resolve_value(action.data.get("value", null), payload))
-
+## Bakes a gradient into a generated texture and swaps the visual for it.
 func execute_set_gradient(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	if target == null:
@@ -167,6 +180,8 @@ func execute_set_gradient(action: GyroAction, payload: Dictionary) -> void:
 	if runtime.physics_system != null:
 		runtime.physics_system.update_collision_shape(target)
 
+## Outline ring implemented as a meta-tagged Line2D child; width 0 removes it.
+## The meta tag lets a later call find and replace the old border.
 func execute_set_border(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	if target == null:
@@ -209,8 +224,47 @@ func execute_set_border(action: GyroAction, payload: Dictionary) -> void:
 	line.add_point(offset)
 	target.add_child(line)
 
+#endregion
+
+#region Style & meta
+
+## Runtime style override (the inspector's Style section uses the same keys).
+## Applied to the visual child and, when the root itself is a widget control
+## (CreateInput/CreateToggle roots are the controls), to the root as well;
+## re-application is idempotent.
+func execute_set_node_style(action: GyroAction, payload: Dictionary) -> void:
+	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
+	if target == null:
+		return
+	var key := str(action.data.get("key", ""))
+	if not key.begins_with("st_"):
+		key = "st_" + key
+	var value = runtime._resolve_value(action.data.get("value", null), payload)
+	var visual := ObjectUtils.get_visual(target)
+	if visual != null:
+		ObjectUtils.apply_style_key(visual, key, value)
+	if target is Control:
+		ObjectUtils.apply_style_key(target, key, value)
+	if target is Label or target is LineEdit or target is TextEdit or target is Button or target is RichTextLabel:
+		ObjectUtils.apply_style_key(target, key, value)
+
+## Arbitrary key/value storage on the live node; lives only while the node does.
+func execute_set_object_meta(action: GyroAction, payload: Dictionary) -> void:
+	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
+	if target == null:
+		return
+	target.set_meta(str(action.data.get("key", "")), runtime._resolve_value(action.data.get("value", null), payload))
+
+#endregion
+
+#region Deletion
+
+## Scene roots are protected; Node2D objects go back to the pool, everything
+## else (widgets, native controls) is freed the regular way.
 func execute_delete_object(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
+	if target != null and target.has_meta("gyro_scene_root"):
+		return
 	if target != null and target != runtime.host:
 		runtime.object_system.on_object_deleted(target.name)
 		if target is Node2D:
@@ -221,3 +275,5 @@ func execute_delete_object(action: GyroAction, payload: Dictionary) -> void:
 		else:
 			target.queue_free()
 		runtime.invalidate_node_cache()
+
+#endregion

@@ -1,3 +1,17 @@
+## User-level (cross-project) library of custom blocks and packs.
+##
+## Projects do not own copies: on open, [method attach] swaps the project's
+## `custom_packs` / `custom_blocks` arrays for the global ones and marks the
+## project with the `gyro_globals` meta. Editing a block in any project edits
+## the shared instance — intended, but worth knowing.
+##
+## Legacy projects that still embed their own copies are migrated once by
+## [method adopt]: identical blocks are deduped by signature, id collisions get
+## a fresh id and every `custom:` reference (in scripts and in other global
+## block bodies) is rewritten accordingly.
+##
+## Writes go through [method write]: atomic tmp+rename, skipped when the
+## serialized payload is unchanged.
 class_name GyroGlobalBlocks
 extends RefCounted
 
@@ -7,7 +21,10 @@ const VERSION := 1
 static var _packs: Array = []
 static var _blocks: Array = []
 static var _loaded := false
+## Last serialized payload; avoids rewriting an unchanged file.
 static var _last_written := ""
+
+#region Access
 
 static func packs() -> Array:
 	_ensure_loaded()
@@ -32,6 +49,11 @@ static func _ensure_loaded() -> void:
 	_packs = GyroCustomRegistry.dict_to_packs(d.get("custom_packs", []))
 	_blocks = GyroCustomRegistry.dict_to_blocks(d.get("custom_blocks", []))
 
+#endregion
+
+#region Project binding & migration
+
+## Points the project at the global arrays. Called on every project open.
 static func attach(project: GyroProject) -> void:
 	if project == null:
 		return
@@ -40,6 +62,7 @@ static func attach(project: GyroProject) -> void:
 	project.custom_blocks = _blocks
 	project.set_meta("gyro_globals", true)
 
+## One-shot upgrade for projects that predate the global library.
 static func adopt(project: GyroProject) -> void:
 	if project == null:
 		return
@@ -63,6 +86,7 @@ static func adopt(project: GyroProject) -> void:
 			if b == null:
 				continue
 			var resolved := _resolve_block(b, renames)
+			# A byte-identical global copy already exists: drop the local one.
 			if resolved == b:
 				target.blocks.append(resolved)
 	for bv in project.custom_blocks.duplicate():
@@ -77,12 +101,17 @@ static func adopt(project: GyroProject) -> void:
 	attach(project)
 	write()
 
+## Save hook: migrates on first touch, then persists the global library.
 static func sync_from(project: GyroProject) -> void:
 	if project == null:
 		return
 	if not project.has_meta("gyro_globals"):
 		adopt(project)
 	write()
+
+#endregion
+
+#region Persistence
 
 static func write() -> void:
 	_ensure_loaded()
@@ -106,12 +135,17 @@ static func write() -> void:
 		return
 	var rename_err := DirAccess.rename_absolute(tmp, PATH)
 	if rename_err != OK and FileAccess.file_exists(PATH):
+		# Some platforms refuse to rename over an existing file.
 		DirAccess.remove_absolute(PATH)
 		rename_err = DirAccess.rename_absolute(tmp, PATH)
 	if rename_err != OK:
 		DirAccess.remove_absolute(tmp)
 		return
 	_last_written = payload
+
+#endregion
+
+#region Lookup & dedupe
 
 static func _pack_by_name(pack_name: String) -> GyroCustomPack:
 	for pv in _packs:
@@ -149,9 +183,12 @@ static func _unique_id(desired: String) -> String:
 		i += 1
 	return candidate
 
+## Full serialized form; equality of signatures means "same block".
 static func _signature(b: GyroCustomBlock) -> String:
 	return JSON.stringify(GyroCustomRegistry.block_to_dict(b))
 
+## Returns the existing global copy when signatures match (dedupe), otherwise
+## the incoming block — renamed when its id was taken by a different block.
 static func _resolve_block(b: GyroCustomBlock, renames: Dictionary) -> GyroCustomBlock:
 	var existing := _block_by_id(b.block_id)
 	if existing == null:
@@ -162,6 +199,10 @@ static func _resolve_block(b: GyroCustomBlock, renames: Dictionary) -> GyroCusto
 	renames[b.block_id] = new_id
 	b.block_id = new_id
 	return b
+
+#endregion
+
+#region Reference rewriting
 
 static func _rename_refs(project: GyroProject, renames: Dictionary) -> void:
 	for sv in project.scripts:
@@ -177,6 +218,8 @@ static func _rename_refs(project: GyroProject, renames: Dictionary) -> void:
 		if b != null:
 			_rename_in_array(b.body, renames)
 
+## Accepts live GyroAction resources and raw dictionaries (flow pockets),
+## and recurses into nested `blocks`.
 static func _rename_in_array(arr: Array, renames: Dictionary) -> void:
 	for ev in arr:
 		var t := ""
@@ -190,12 +233,16 @@ static func _rename_in_array(arr: Array, renames: Dictionary) -> void:
 			var inner = ed.get("data", {})
 			if inner is Dictionary:
 				data = inner
-			if t.begins_with("custom:") and renames.has(t.substr(7)):
-				ed["type"] = "custom:" + str(renames[t.substr(7)])
 		else:
 			continue
-		if ev is GyroAction and t.begins_with("custom:") and renames.has(t.substr(7)):
+		if not t.begins_with("custom:") or not renames.has(t.substr(7)):
+			continue
+		if ev is Dictionary:
+			(ev as Dictionary)["type"] = "custom:" + str(renames[t.substr(7)])
+		else:
 			(ev as GyroAction).type = "custom:" + str(renames[t.substr(7)])
 		var nested = data.get("blocks", [])
 		if nested is Array:
 			_rename_in_array(nested as Array, renames)
+
+#endregion

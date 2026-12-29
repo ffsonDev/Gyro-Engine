@@ -1,11 +1,20 @@
+## Core of the visual script editor.
+##
+## Owns the editor session ([BlockEditorState]) and wires the collaborators:
+## [BlockRenderer] builds the UI, [BlockEditorRebuild] keeps it in sync with
+## the blueprint, [DragDropController] resolves drops, [BlockEditorMenus]
+## hosts every picker, [SaveManager] debounces writes and [UndoRedoManager]
+## snapshots the whole blueprint.
+##
+## This class holds no rendering logic of its own: it routes signals, owns
+## the field-callback table and provides default data for new blocks.
 class_name GyroBlockEditor
 extends Control
 
-const PALETTE_SCENE := preload("res://editor/gyro_palette.tscn")
 const EXPR_SCENE := preload("res://editor/gyro_expr_editor.tscn")
 const DIALOG_SCENE := preload("res://ui/components/gyro_dialog.tscn")
 const DOC_SCENE := preload("res://ui/screens/doc_screen.tscn")
-
+## Actions that create a named object; their names feed the object pickers.
 const OBJECT_CREATING_ACTIONS := [
 	"CreateObject", "CreateSprite", "CreateText", "CreateCircle",
 	"CreateLine", "CreateGroup", "CreateSpriteAnim",
@@ -18,54 +27,41 @@ var state: BlockEditorState
 var rebuild: BlockEditorRebuild
 var actions: BlockEditorActions
 var menus: BlockEditorMenus
-
 var renderer: BlockRenderer
 var drag_drop: DragDropController
 var undo_redo: UndoRedoManager
 var save_mgr: SaveManager
 var vars_dialog: VarsDialog
 var flow_handler: FlowHandler
-var test_runner: TestRunner
 var doc_screen: DocScreen
 var expr_editor: GyroExprEditor
-
-var editor_root: Node
 var events_vbox: VBoxContainer
-var scroll: ScrollContainer
-var title_label: Label
-var ui_root: Control
 var drop_indicator: PanelContainer
-
+## field button -> {resource, key, set_callback}; pickers write through it.
 var _field_callbacks := {}
 var _rebuild_timer: Timer
 var _rebuild_pending := false
+## Last known pointer position, used to seed a drag started by long-press.
 var last_pointer := Vector2()
-
 var _menu_overlay: ColorRect = null
 var _menu_panel: PanelContainer = null
 
-func _ready() -> void:
-	editor_root = get_tree().get_root()
-	ui_root = %Root
-	title_label = %Title
-	title_label.add_theme_font_size_override("font_size", GyroUI.fs(30))
-	title_label.add_theme_color_override("font_color", Color.WHITE)
-	scroll = %Scroll
-	events_vbox = %EventsVBox
+#region Setup & components
 
+func _ready() -> void:
+	events_vbox = %EventsVBox
 	doc_screen = DOC_SCENE.instantiate()
 	doc_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	doc_screen.visible = false
 	doc_screen.z_index = 50
 	doc_screen.back_requested.connect(func(): _show(self))
 	add_child(doc_screen)
-
+	# Rebuilds are coalesced: many edits in one frame cause a single pass.
 	_rebuild_timer = Timer.new()
 	_rebuild_timer.one_shot = true
 	_rebuild_timer.wait_time = 0.05
 	_rebuild_timer.timeout.connect(_do_rebuild)
 	add_child(_rebuild_timer)
-
 	_init_components()
 	_connect_signals()
 	apply_lang()
@@ -73,12 +69,10 @@ func _ready() -> void:
 
 func _init_components() -> void:
 	state = BlockEditorState.new()
-
 	flow_handler = FlowHandler.new()
 	renderer = BlockRenderer.new()
 	renderer.setup(self, flow_handler)
 	drag_drop = DragDropController.new()
-
 	drop_indicator = PanelContainer.new()
 	var indicator_style := StyleBoxFlat.new()
 	indicator_style.bg_color = Color(0.2, 0.8, 0.9, 0.9)
@@ -92,18 +86,26 @@ func _init_components() -> void:
 	drop_indicator.z_index = 15
 	drop_indicator.visible = false
 	add_child(drop_indicator)
-
-	drag_drop.setup(scroll, drop_indicator, _vibrate, _get_array_for, func(res: Variant) -> float:
-		return 0.45 if bool(res.get("disabled")) else 1.0
+	# No ScrollContainer here: the hosting canvas assigns one (and its own
+	# autoscroll callback) after instantiation.
+	drag_drop.setup(null, drop_indicator, _vibrate, _get_array_for, func(_res: Variant) -> float:
+		return 1.0
 	)
+	# Cycle guard: walks the renderer's parent map upwards from `child`.
+	drag_drop.is_ancestor_fn = func(ancestor: Variant, child: Variant) -> bool:
+		var cur = child
+		var guard := 0
+		while cur != null and guard < 64:
+			cur = renderer._block_parent.get(cur, null)
+			guard += 1
+			if cur == ancestor:
+				return true
+		return false
 	drag_drop.drop_applied.connect(_apply_drop)
-
 	undo_redo = UndoRedoManager.new()
 	undo_redo.setup(_snapshot, _restore)
-
 	save_mgr = SaveManager.new()
 	save_mgr.setup(self, _do_save)
-
 	vars_dialog = VarsDialog.new()
 	vars_dialog.setup(
 		%VarsOverlay, %VarsPanel, %VarsList, %VarNameEdit,
@@ -113,32 +115,15 @@ func _init_components() -> void:
 	var vars_ts := GyroTouchScroll.new()
 	add_child(vars_ts)
 	vars_ts.setup(%VarsList)
-
-	test_runner = TestRunner.new()
-	test_runner.setup(self, _merged_blueprint)
-	test_runner.stopped.connect(_on_test_stopped)
-
 	expr_editor = EXPR_SCENE.instantiate()
 	add_child(expr_editor)
 	expr_editor.accepted.connect(_on_expr_accepted)
-
 	menus = BlockEditorMenus.new(self, state, undo_redo, save_mgr, vars_dialog, expr_editor)
 	menus.setup_palette()
 	actions = BlockEditorActions.new(self, state, renderer, drag_drop, flow_handler, vars_dialog, undo_redo, save_mgr)
 	rebuild = BlockEditorRebuild.new(self, state, renderer, drag_drop, flow_handler, events_vbox)
 
-	var touch_scroll := GyroTouchScroll.new()
-	add_child(touch_scroll)
-	touch_scroll.setup(scroll, [menus.palette if menus.palette != null else Control.new(), %VarsOverlay, expr_editor, menus._event_popup])
-	touch_scroll.gate = func(): return not drag_drop.dragging and not test_runner.is_running
-
 func _connect_signals() -> void:
-	%BackButton.pressed.connect(_on_back)
-	%UndoButton.pressed.connect(undo_redo.undo)
-	%RedoButton.pressed.connect(undo_redo.redo)
-	%PlusButton.pressed.connect(_open_palette)
-	%PlayButton.pressed.connect(_play)
-
 	renderer.block_menu_requested.connect(func(kind: String, resource: Variant, rule: GyroEventRule):
 		_open_block_menu(kind, resource, rule)
 	)
@@ -170,7 +155,8 @@ func _connect_signals() -> void:
 	renderer.obj_pick_requested.connect(menus.open_obj_for)
 	renderer.asset_pick_requested.connect(menus.open_asset_for)
 	renderer.color_pick_requested.connect(menus.open_color_picker)
-
+	renderer.style_pick_requested.connect(menus.open_style_for)
+	renderer.prop_pick_requested.connect(menus.open_prop_for)
 	vars_dialog.variable_picked.connect(_pick_variable)
 	vars_dialog.variable_added.connect(actions.add_variable)
 	vars_dialog.variable_removed.connect(actions.remove_variable)
@@ -179,9 +165,11 @@ func _connect_signals() -> void:
 	vars_dialog.table_added.connect(actions.add_table)
 	vars_dialog.table_removed.connect(actions.remove_table)
 
+#endregion
+
+#region Input & per-frame drag servicing
+
 func _input(event: InputEvent) -> void:
-	if test_runner != null and test_runner.is_running:
-		return
 	if drag_drop.dragging and (event is InputEventMouse or event is InputEventScreenTouch or event is InputEventScreenDrag):
 		drag_drop.pointer = event.position
 	if drag_drop.dragging:
@@ -199,12 +187,16 @@ func _input(event: InputEvent) -> void:
 			drag_drop.finish_drag()
 			get_viewport().set_input_as_handled()
 
+## Pointer is polled every frame so drop targeting and edge autoscroll keep
+## working while the finger holds still.
 func _process(delta: float) -> void:
-	if test_runner.is_running:
-		return
 	if drag_drop.dragging:
 		drag_drop.pointer = get_viewport().get_mouse_position()
-	drag_drop.process_frame(delta)
+		drag_drop.process_frame(delta)
+
+#endregion
+
+#region Rebuild scheduling
 
 func _schedule_rebuild() -> void:
 	if not _rebuild_pending:
@@ -214,6 +206,10 @@ func _schedule_rebuild() -> void:
 func _do_rebuild() -> void:
 	_rebuild_pending = false
 	rebuild.rebuild_diff()
+
+#endregion
+
+#region Block context menu
 
 func _open_block_menu(kind: String, resource: Variant, rule: GyroEventRule) -> void:
 	_close_block_menu()
@@ -228,22 +224,37 @@ func _open_block_menu(kind: String, resource: Variant, rule: GyroEventRule) -> v
 	)
 	add_child(_menu_overlay)
 	_menu_panel = PanelContainer.new()
-	GyroUI.apply_glass_style(_menu_panel)
+	_menu_panel.add_theme_stylebox_override("panel", DialogStyles.menu_panel())
 	GyroUI.center(_menu_panel)
 	_menu_panel.z_index = 71
 	add_child(_menu_panel)
 	var vbox := VBoxContainer.new()
-	vbox.custom_minimum_size = Vector2(minf(360.0, get_viewport_rect().size.x - 48.0), 0)
-	vbox.add_theme_constant_override("separation", 8)
+	vbox.custom_minimum_size = Vector2(minf(320.0, get_viewport_rect().size.x - 48.0), 0)
+	vbox.add_theme_constant_override("separation", 2)
 	_menu_panel.add_child(vbox)
 	var hidden: bool = state.rule_collapsed.get(rule, false) if kind == "rule" else state.block_collapsed.get(resource, false)
 	var dis: bool = bool(resource.get("disabled"))
-	_menu_button(vbox, "? " + GyroLang.t("doc"), target, _open_help_for_target, Color(0.4, 0.7, 0.95))
+	_menu_button(vbox, GyroLang.t("doc"), target, _open_help_for_target)
 	_menu_button(vbox, GyroLang.t("duplicate"), target, actions.duplicate_target)
 	_menu_button(vbox, GyroLang.t("block_show") if hidden else GyroLang.t("block_hide"), target, actions.toggle_hide_target)
 	_menu_button(vbox, GyroLang.t("block_enable") if dis else GyroLang.t("block_disable"), target, actions.toggle_disable_target)
-	_menu_button(vbox, GyroLang.t("delete"), target, _confirm_delete, Color(0.946, 0.544, 0.532, 1.0))
+	# Rules have no favorite identity; only actions and conditions do.
+	var fav_kind := _favorite_kind(kind, resource)
+	if fav_kind != "":
+		var fav_type := _favorite_type(kind, resource)
+		var starred := GyroFavorites.has(fav_kind, fav_type)
+		var fav_btn := DialogStyles.menu_item(("★  " if starred else "☆  ") + (GyroLang.t("fav_remove") if starred else GyroLang.t("fav_add")))
+		fav_btn.pressed.connect(func():
+			_close_block_menu()
+			GyroFavorites.toggle(fav_kind, fav_type)
+			if menus.palette != null:
+				menus.palette.refresh()
+		)
+		vbox.add_child(fav_btn)
+	vbox.add_child(HSeparator.new())
+	_menu_button(vbox, GyroLang.t("delete"), target, _confirm_delete, "danger")
 
+## Opens the built-in docs at the section describing this block type.
 func _open_help_for_target(t: Dictionary) -> void:
 	if t.is_empty():
 		return
@@ -261,37 +272,46 @@ func _open_help_for_target(t: Dictionary) -> void:
 		_show(doc_screen)
 
 func _show(node: Control) -> void:
-	if node == doc_screen:
-		if ui_root != null:
-			ui_root.visible = false
-		doc_screen.visible = true
-	else:
-		if ui_root != null:
-			ui_root.visible = true
-		if doc_screen != null:
-			doc_screen.visible = false
-		visible = true
-		node.visible = true
+	if doc_screen != null:
+		doc_screen.visible = node == doc_screen
+	visible = true
+	node.visible = true
 
-func _menu_button(vbox: VBoxContainer, text: String, target: Dictionary, cb: Callable, color: Color = Color.WHITE) -> void:
-	var b := Button.new()
-	b.text = text
-	b.custom_minimum_size = Vector2(0, GyroUI.sz(56))
-	b.add_theme_font_size_override("font_size", GyroUI.fs(18))
-	b.add_theme_color_override("font_color", color)
+func _menu_button(vbox: VBoxContainer, text: String, target: Dictionary, cb: Callable, kind := "normal") -> void:
+	var b := DialogStyles.menu_item(text, kind)
 	b.pressed.connect(func():
 		_close_block_menu()
 		cb.call(target)
 	)
 	vbox.add_child(b)
 
+func _favorite_kind(kind: String, resource: Variant) -> String:
+	if kind == "action":
+		var a := resource as GyroAction
+		if a != null:
+			return "custom" if str(a.type).begins_with("custom:") else "action"
+	elif kind == "condition":
+		return "condition"
+	return ""
+
+func _favorite_type(kind: String, resource: Variant) -> String:
+	if kind == "action":
+		var a := resource as GyroAction
+		if a != null:
+			return str(a.type).substr(7) if str(a.type).begins_with("custom:") else str(a.type)
+	elif kind == "condition":
+		var c := resource as GyroCondition
+		if c != null:
+			return str(c.type)
+	return ""
+
 func _close_block_menu() -> void:
 	if _menu_overlay != null and is_instance_valid(_menu_overlay):
 		_menu_overlay.queue_free()
-	_menu_overlay = null
+		_menu_overlay = null
 	if _menu_panel != null and is_instance_valid(_menu_panel):
 		_menu_panel.queue_free()
-	_menu_panel = null
+		_menu_panel = null
 
 func _confirm_delete(t: Dictionary) -> void:
 	_close_block_menu()
@@ -305,19 +325,20 @@ func _confirm_delete(t: Dictionary) -> void:
 			dialog.queue_free()
 	)
 
+#endregion
+
+#region Look, wrappers & drag entry points
+
 func flush_save() -> void:
 	_flush_save()
 
 func _apply_block_alpha(resource: Variant) -> void:
-	var panel = renderer.get_block_panel(resource)
-	if panel != null:
-		panel.modulate.a = 0.45 if bool(resource.get("disabled")) else 1.0
+	renderer.refresh_block_look(resource)
 
 func _apply_rule_alpha(rule: GyroEventRule) -> void:
-	var wrapper = drag_drop.rule_wrappers.get(rule)
-	if wrapper != null and is_instance_valid(wrapper):
-		wrapper.modulate.a = 0.45 if rule.disabled else 1.0
+	renderer.refresh_rule_look(rule)
 
+## Drops the wrapper and every drag hit-target belonging to this rule.
 func _remove_rule_wrapper(rule: GyroEventRule) -> void:
 	var wrapper = drag_drop.rule_wrappers.get(rule)
 	if wrapper != null and is_instance_valid(wrapper):
@@ -363,11 +384,17 @@ func _start_drag_from_panel(kind: String, resource: Variant, rule: GyroEventRule
 	drag_drop.start_drag(kind, resource, rule, panel)
 	drag_drop.set_pointer(last_pointer)
 
+## Prefers the array recorded at registration time (flow pockets register
+## their own array); falls back to the rule's top-level array.
 func _find_source_array() -> Array:
 	for entry in drag_drop.drag_items:
 		if entry.has("resource") and entry.resource == drag_drop.drag_resource and entry.has("array"):
 			return entry.array
 	return _array_for(drag_drop.drag_rule, drag_drop.drag_kind)
+
+#endregion
+
+#region Persistence & undo
 
 func _mark_dirty() -> void:
 	state.mark_dirty()
@@ -383,6 +410,8 @@ func _do_save() -> void:
 	if state.project != null:
 		GyroProjectJSON.save_to_file(state.project, state.save_path)
 
+## Whole-blueprint snapshot. Nested pockets are synced first so their live
+## resource edits are reflected in the serialized `blocks` arrays.
 func _snapshot() -> Dictionary:
 	flow_handler.sync_all()
 	var rules: Array = []
@@ -415,6 +444,9 @@ func _snapshot() -> Dictionary:
 			"event_name": rule.event_name,
 			"note": rule.note,
 			"disabled": rule.disabled,
+			"event_filter": rule.event_filter,
+			"canvas_pos": {"x": rule.canvas_pos.x, "y": rule.canvas_pos.y},
+			"canvas_placed": rule.canvas_placed,
 			"conditions": conditions,
 			"actions": actions_arr
 		})
@@ -432,6 +464,8 @@ func _snapshot() -> Dictionary:
 			})
 	}
 
+## Restores by rebuilding resources from scratch — identity changes, so the
+## flow cache is cleared and the whole UI is rebuilt.
 func _restore(snapshot: Dictionary) -> void:
 	state.blueprint.variables = (snapshot.get("variables", {}) as Dictionary).duplicate(true)
 	state.blueprint.variable_types = (snapshot.get("variable_types", {}) as Dictionary).duplicate(true)
@@ -470,6 +504,7 @@ func _restore(snapshot: Dictionary) -> void:
 	save_mgr.mark_dirty()
 	rebuild.rebuild()
 
+## Also migrates pre-`event_type` snapshots where the kind lived in event_name.
 func _apply_rule_dict(rule: GyroEventRule, rd: Dictionary) -> void:
 	if rd.has("event_type"):
 		rule.event_type = str(rd.get("event_type", "ready"))
@@ -487,17 +522,17 @@ func _apply_rule_dict(rule: GyroEventRule, rd: Dictionary) -> void:
 			rule.event_name = old
 	rule.note = str(rd.get("note", ""))
 	rule.disabled = bool(rd.get("disabled", false))
+	rule.event_filter = str(rd.get("event_filter", ""))
+	var cp = rd.get("canvas_pos", {})
+	if cp is Dictionary:
+		rule.canvas_pos = Vector2(float((cp as Dictionary).get("x", 0.0)), float((cp as Dictionary).get("y", 0.0)))
+	rule.canvas_placed = bool(rd.get("canvas_placed", false))
 
 func _on_flow_changed() -> void:
 	_mark_dirty()
 	_schedule_rebuild()
 
-func _open_palette() -> void:
-	if menus.palette != null:
-		menus.palette.project = state.project
-		menus.palette.apply_lang()
-		menus.palette.visible = true
-
+## Palette inserts need a target rule; create a default "ready" one if empty.
 func _last_rule_or_create() -> GyroEventRule:
 	if state.blueprint.rules.size() > 0:
 		return state.blueprint.rules[state.blueprint.rules.size() - 1] as GyroEventRule
@@ -506,46 +541,9 @@ func _last_rule_or_create() -> GyroEventRule:
 	state.blueprint.rules.append(rule)
 	return rule
 
-func _play() -> void:
-	if _is_custom_body():
-		return
-	var seen := {}
-	var dups: Array = []
-	for r in _merged_blueprint().rules:
-		if r == null:
-			continue
-		if not r.is_named():
-			continue
-		var fn := r.fire_name()
-		if fn.strip_edges() == "":
-			if not dups.has(GyroLang.t("event_name_placeholder")):
-				dups.append(GyroLang.t("event_name_placeholder"))
-			continue
-		if seen.has(fn):
-			if not dups.has(fn):
-				dups.append(fn)
-		else:
-			seen[fn] = true
-	if dups.size() > 0:
-		GyroUI.alert(self, GyroLang.t("error"), GyroLang.t("duplicate_events") % ", ".join(dups))
-		return
-	if state.project != null and state.project.settings != null:
-		GyroUI.set_orientation(state.project.settings.orientation)
-	ui_root.visible = false
-	test_runner.start(state.project, state.save_path)
+#endregion
 
-func _is_custom_body() -> bool:
-	var s := state.current_script
-	return s != null and str(s.get_meta("gyro_custom_block_id", "")) != ""
-
-func _update_play_visibility() -> void:
-	var btn := get_node_or_null("%PlayButton") as Button
-	if btn != null:
-		btn.visible = not _is_custom_body()
-
-func _on_test_stopped() -> void:
-	ui_root.visible = true
-	GyroUI.set_orientation("portrait")
+#region Field pickers
 
 func _open_vars_for(set_callback: Callable, key: String, button: Button, resource: Variant) -> void:
 	menus.var_pick_key = key
@@ -575,11 +573,11 @@ func _pick_variable(var_name: String) -> void:
 func _pick_table(table_name: String) -> void:
 	if menus.var_pick_button != null and is_instance_valid(menus.var_pick_button):
 		_set_pick_text(menus.var_pick_button, table_name)
-		var cb: Dictionary = _field_callbacks.get(menus.var_pick_button, {}) as Dictionary
-		if cb.has("set_callback") and cb.set_callback.is_valid():
-			undo_redo.push_undo()
-			cb.set_callback.call(cb.key, table_name)
-			save_mgr.mark_dirty()
+	var cb: Dictionary = _field_callbacks.get(menus.var_pick_button, {}) as Dictionary
+	if cb.has("set_callback") and cb.set_callback.is_valid():
+		undo_redo.push_undo()
+		cb.set_callback.call(cb.key, table_name)
+		save_mgr.mark_dirty()
 	vars_dialog.set_picking(false)
 	vars_dialog.close()
 
@@ -591,21 +589,27 @@ func _open_expr_for(set_callback: Callable, key: String, button: Button) -> void
 	if button.has_meta("expr_raw"):
 		initial = _display_value(button.get_meta("expr_raw"))
 	var names: Array = []
-	for k in state.blueprint.variables.keys():
+	for k in state.merged_blueprint().variables.keys():
 		names.append(str(k))
-	expr_editor.open(initial, names, state.custom_param_names)
+	expr_editor.open(initial, names, state.custom_param_names, _object_names())
+	var objs: Array = []
+	for o in _object_names():
+		objs.append(str(o))
+	expr_editor.open(initial, names, state.custom_param_names, objs)
 
 func _on_expr_accepted(text: String) -> void:
 	if menus.expr_pick_button != null and is_instance_valid(menus.expr_pick_button):
 		menus.expr_pick_button.set_meta("expr_raw", text)
 		_set_pick_text(menus.expr_pick_button, text)
-		var cb: Dictionary = _field_callbacks.get(menus.expr_pick_button, {}) as Dictionary
-		if cb.has("set_callback") and cb.set_callback.is_valid():
-			undo_redo.push_undo()
-			cb.set_callback.call(cb.key, _parse_field(text))
-			save_mgr.mark_dirty()
-		menus.expr_pick_button = null
+	var cb: Dictionary = _field_callbacks.get(menus.expr_pick_button, {}) as Dictionary
+	if cb.has("set_callback") and cb.set_callback.is_valid():
+		undo_redo.push_undo()
+		cb.set_callback.call(cb.key, _parse_field(text))
+		save_mgr.mark_dirty()
+	menus.expr_pick_button = null
 
+## Valid JSON becomes a structured value; anything else stays a string
+## (so expressions and `$var.*` refs survive untouched).
 func _parse_field(text: String) -> Variant:
 	var trimmed := text.strip_edges()
 	if trimmed == "":
@@ -616,11 +620,18 @@ func _parse_field(text: String) -> Variant:
 		return json.data
 	return trimmed
 
+#endregion
+
+#region Value formatting & name lists
+
 func _set_pick_text(button: Button, text: String) -> void:
+	if button == null or not is_instance_valid(button):
+		return
 	if button.get_child_count() > 0:
-		var label: Label = button.get_child(0) as Label
+		var label := button.get_child(0) as Label
 		if label != null:
-			label.text = _short(text)
+			label.text = _short(text) if text != "" else GyroLang.t("pick")
+	DialogStyles.set_block_swatch(button, text)
 
 func _short(text: String, max_chars: int = 24) -> String:
 	if text.length() > max_chars:
@@ -645,8 +656,16 @@ func _display_value(value: Variant) -> String:
 		return str(value)
 	return str(value)
 
+## Object picker source: scene node names plus names created by this script.
 func _object_names() -> Array:
 	var names: Array = []
+	if state.project != null:
+		var scene := state.project.get_main_scene()
+		if scene != null:
+			for n in scene.node_names():
+				var s := str(n)
+				if s != "" and not names.has(s):
+					names.append(s)
 	for rule_value in state.blueprint.rules:
 		var rule := rule_value as GyroEventRule
 		if rule == null:
@@ -671,26 +690,20 @@ func _assets_of_kind(kind: String) -> Array:
 			result.append(a)
 	return result
 
-func _merged_blueprint() -> GyroEventBlueprint:
-	return state.merged_blueprint()
-
 func _vibrate(ms: int) -> void:
 	var os_name := OS.get_name()
 	if os_name == "Android" or os_name == "iOS":
 		Input.vibrate_handheld(ms)
 
+#endregion
+
+#region Keyboard, back & lifecycle
+
 func _unhandled_key_input(event: InputEvent) -> void:
-	if not visible:
+	if not is_visible_in_tree():
 		return
 	if event.pressed and event.keycode == KEY_ESCAPE:
-		if test_runner.is_running and test_runner.layout != null and test_runner.layout.is_active():
-			test_runner.layout.exit()
-			get_viewport().set_input_as_handled()
-			return
-		if test_runner.is_running:
-			test_runner.emit_back()
-		else:
-			_on_back()
+		_on_back()
 		get_viewport().set_input_as_handled()
 		return
 	if not event.pressed or not event.ctrl_pressed:
@@ -709,10 +722,17 @@ func _on_back() -> void:
 	_flush_save()
 	back_pressed.emit()
 
+## Never lose edits: flush on app pause, window close and tree exit.
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_EXIT_TREE:
 		_flush_save()
 
+#endregion
+
+#region Default block data
+
+## Per-type defaults for newly inserted blocks. Types not listed here fall
+## back to [method GyroBlocks.default_data], which derives values from schema.
 func _default_data(block_type: String) -> Dictionary:
 	match block_type:
 		"CreateObject":
@@ -730,6 +750,8 @@ func _default_data(block_type: String) -> Dictionary:
 			return {"node": state.last_object_name, "mode": "delta", "x": 10, "y": 0}
 		"SetNodeProperty":
 			return {"node": state.last_object_name, "property": "position", "x": 100, "y": 100, "value": ""}
+		"GetNodeProperty":
+			return {"node": state.last_object_name, "property": "x", "variable": _first_var()}
 		"SetSize":
 			return {"node": state.last_object_name, "w": 80, "h": 80}
 		"SetText":
@@ -922,6 +944,8 @@ func _default_data(block_type: String) -> Dictionary:
 			return {"condition": "true", "blocks": []}
 		"Repeat":
 			return {"count": 3, "blocks": []}
+		"Parallel":
+			return {"nowait": false, "blocks": []}
 		"Always":
 			return {}
 		"VariableEquals":
@@ -949,6 +973,12 @@ func _first_table() -> String:
 		return "table"
 	return str(keys[0])
 
+#endregion
+
+#region Script binding, lang & name queries
+
+## Binds the editor to a script. All session caches and the undo stack are
+## reset so history never leaks between scripts.
 func open_script(proj: GyroProject, script: GyroScript, path: String, params: Array = []) -> void:
 	state.project = proj
 	state.current_script = script
@@ -957,38 +987,24 @@ func open_script(proj: GyroProject, script: GyroScript, path: String, params: Ar
 		script.blueprint = GyroEventBlueprint.new()
 	state.blueprint = script.blueprint
 	state.custom_param_names = params.duplicate()
-	title_label.text = script.script_name
-	title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	title_label.clip_contents = true
 	state.clear()
 	flow_handler.clear()
 	undo_redo.clear()
 	save_mgr.dirty = false
 	vars_dialog.set_blueprint(state.blueprint)
-	_update_play_visibility()
 	rebuild.rebuild()
-
-func editor_back() -> void:
-	if test_runner.is_running and test_runner.layout != null and test_runner.layout.is_active():
-		test_runner.layout.exit()
-		return
-	if test_runner.is_running:
-		test_runner.emit_back()
-		return
-	_flush_save()
-	back_pressed.emit()
-
-func stop_test() -> void:
-	test_runner.stop()
 
 func apply_lang() -> void:
 	if menus.palette != null:
 		menus.palette.apply_lang()
 	if expr_editor != null:
 		expr_editor.apply_lang()
+	# Signatures include localized-free data only, but a full rebuild is the
+	# simplest way to refresh every label.
 	state._rule_sigs.clear()
 	_schedule_rebuild()
 
+## Named events must be unique across the whole project, not just this script.
 func _is_event_name_taken(name: String, exclude: GyroEventRule) -> bool:
 	if state.project != null:
 		for s in state.project.scripts:
@@ -1017,6 +1033,7 @@ func _event_names() -> Array:
 	names.sort()
 	return names
 
+## Timer picker source: blueprint timers plus names used by StartTimer blocks.
 func _timer_names() -> Array:
 	var names: Array = []
 	if state.blueprint != null:
@@ -1036,66 +1053,4 @@ func _timer_names() -> Array:
 					names.append(tn)
 	return names
 
-func add_move_node_action(obj_name: String, pos: Vector2) -> void:
-	var changed_rules: Array = []
-	for rule_value in state.blueprint.rules:
-		var rule := rule_value as GyroEventRule
-		if rule == null:
-			continue
-		if _apply_layout_position(rule.actions, obj_name, pos):
-			changed_rules.append(rule)
-	if changed_rules.is_empty():
-		var ready_rule: GyroEventRule = null
-		for r in state.blueprint.rules:
-			if r.event_type == "ready" and r.event_name == "":
-				ready_rule = r
-				break
-		if ready_rule == null:
-			ready_rule = GyroEventRule.new()
-			ready_rule.event_type = "ready"
-			state.blueprint.rules.append(ready_rule)
-		var existing_action: GyroAction = null
-		for a in ready_rule.actions:
-			if a.type == "MoveNode" and str(a.data.get("node", "")) == obj_name:
-				existing_action = a
-				break
-		if existing_action == null:
-			existing_action = GyroAction.new()
-			existing_action.type = "MoveNode"
-			existing_action.data = {
-				"node": obj_name,
-				"mode": "set",
-				"x": pos.x,
-				"y": pos.y
-			}
-			ready_rule.actions.append(existing_action)
-		else:
-			existing_action.data["mode"] = "set"
-			existing_action.data["x"] = pos.x
-			existing_action.data["y"] = pos.y
-		changed_rules.append(ready_rule)
-	var h := test_runner.host
-	if h != null:
-		h.unregister_anchor(obj_name)
-	state.mark_dirty()
-	save_mgr.mark_dirty()
-	for r in changed_rules:
-		rebuild.rebuild_rule_only(r)
-
-func _apply_layout_position(actions: Array, obj_name: String, pos: Vector2) -> bool:
-	var changed := false
-	for a_value in actions:
-		var a := a_value as GyroAction
-		if a == null:
-			continue
-		if OBJECT_CREATING_ACTIONS.has(a.type) and str(a.data.get("name", "")) == obj_name:
-			a.data["x"] = pos.x
-			a.data["y"] = pos.y
-			if a.data.has("anchor"):
-				a.data["anchor"] = "free"
-			changed = true
-		elif a.type == "MoveNode" and str(a.data.get("mode", "delta")) == "set" and str(a.data.get("node", "")) == obj_name:
-			a.data["x"] = pos.x
-			a.data["y"] = pos.y
-			changed = true
-	return changed
+#endregion

@@ -1,10 +1,27 @@
+## Lookup, serialization and import/export for custom blocks and packs.
+##
+## All state lives on [GyroProject] (`custom_blocks` = packless, `custom_packs`);
+## this class is a stateless toolbox. Block ids are unique across packs and
+## packless blocks together, which is what makes `custom:<id>` resolvable.
+##
+## Pack files are a small binary container: magic + raw size + stored size +
+## compression method + payload (JSON, optionally ZSTD). Imports are treated
+## as untrusted input: every id/name/field key is sanitized, colliding ids are
+## remapped, unknown action types and disallowed picks are dropped, and all of
+## that is collected into a human-readable report.
 class_name GyroCustomRegistry
 extends RefCounted
 
 const PACK_MAGIC := "GYROPCK1"
+## Decompression-bomb guard for imported packs.
 const MAX_RAW_SIZE := 33554432
+## Field pickers an imported block is allowed to keep; anything else becomes
+## a plain expression field.
 const ALLOWED_PICKS := ["", "color", "obj", "var", "sprite", "sound", "event"]
 
+#region Lookup
+
+## Packs are searched first, then packless blocks.
 static func find_block(project: GyroProject, block_id: String) -> GyroCustomBlock:
 	if project == null:
 		return null
@@ -35,6 +52,7 @@ static func find_pack_of(project: GyroProject, block_id: String) -> GyroCustomPa
 				return pk
 	return null
 
+## True when the block lives in the project-level list (no pack).
 static func is_packless(project: GyroProject, b: GyroCustomBlock) -> bool:
 	return project != null and project.custom_blocks.has(b)
 
@@ -47,8 +65,12 @@ static func find_pack_by_name(project: GyroProject, pack_name: String) -> GyroCu
 			return pk
 	return null
 
+#endregion
+
+#region Unique names
+
 static func make_unique_id(project: GyroProject, desired: String) -> String:
-	var base := GyroUI.sanitize_name(desired).to_lower().replace(" ", "_")
+	var base := GyroUI.sanitize_name(desired).to_lower().replace(" ", "")
 	if base == "":
 		base = "block"
 	var candidate := base
@@ -69,6 +91,10 @@ static func make_unique_pack_name(project: GyroProject, desired: String) -> Stri
 		i += 1
 	return candidate
 
+#endregion
+
+#region Serialization
+
 static func block_to_dict(b: GyroCustomBlock) -> Dictionary:
 	var acts: Array = []
 	for av in b.body:
@@ -85,6 +111,7 @@ static func block_to_dict(b: GyroCustomBlock) -> Dictionary:
 		"body": acts,
 	}
 
+## Normalizes action data on the way in (legacy field names).
 static func dict_to_block(d: Dictionary) -> GyroCustomBlock:
 	var b := GyroCustomBlock.new()
 	b.block_id = str(d.get("block_id", ""))
@@ -161,6 +188,12 @@ static func dict_to_blocks(raw: Variant) -> Array:
 				out.append(dict_to_block(dv as Dictionary))
 	return out
 
+#endregion
+
+#region Pack files
+
+## Compression is only used when it actually wins and the payload is big
+## enough to justify the header cost.
 static func export_pack(pk: GyroCustomPack, dest_path: String) -> bool:
 	if pk == null:
 		return false
@@ -183,6 +216,7 @@ static func export_pack(pk: GyroCustomPack, dest_path: String) -> bool:
 	f.close()
 	return true
 
+## A lone block is exported as a one-block pack, so import needs no special case.
 static func export_single_block(b: GyroCustomBlock, dest_path: String) -> bool:
 	if b == null:
 		return false
@@ -192,6 +226,12 @@ static func export_single_block(b: GyroCustomBlock, dest_path: String) -> bool:
 	pk.blocks.append(b)
 	return export_pack(pk, dest_path)
 
+## Validates and sanitizes everything: ids, names, field keys, pick types and
+## body action types. Returns {"ok", "report", "pack_name"}; the report lists
+## every remap/drop so the UI can show what changed.
+## FIXME: a same-name pack is replaced outright — blocks that existed in the
+## old pack but not in the new one leave dangling `custom:` references in
+## scripts; the caller should consult count_usages() before replacing.
 static func import_pack(project: GyroProject, src_path: String) -> Dictionary:
 	var f := FileAccess.open(src_path, FileAccess.READ)
 	if f == null:
@@ -229,6 +269,7 @@ static func import_pack(project: GyroProject, src_path: String) -> Dictionary:
 	new_pack.pack_name = pack_name
 	new_pack.author = str(incoming.get("author", ""))
 	new_pack.version = str(incoming.get("version", "1.0"))
+	# Ids claimed by this batch: bodies may reference siblings not yet added.
 	var incoming_ids: Array = []
 	for bv in incoming.get("blocks", []):
 		if not (bv is Dictionary):
@@ -244,6 +285,7 @@ static func import_pack(project: GyroProject, src_path: String) -> Dictionary:
 		if existing != null:
 			var ep := find_pack_of(project, id)
 			var same_pack := ep != null and ep.pack_name == pack_name
+			# Same pack re-import keeps ids; foreign collisions get remapped.
 			if not same_pack:
 				var new_id := make_unique_id(project, id)
 				report.append("%s -> %s" % [id, new_id])
@@ -285,6 +327,8 @@ static func import_pack(project: GyroProject, src_path: String) -> Dictionary:
 	project.custom_packs.append(new_pack)
 	return {"ok": true, "report": report, "pack_name": pack_name}
 
+## A body action is kept when it is built-in, or a custom block that is part
+## of this import batch, or already present in the project.
 static func _type_allowed(t: String, project: GyroProject, incoming_ids: Array) -> bool:
 	if t == "":
 		return false
@@ -297,6 +341,11 @@ static func _type_allowed(t: String, project: GyroProject, incoming_ids: Array) 
 		return find_block(project, cid) != null
 	return false
 
+#endregion
+
+#region Usage & removal
+
+## Counts RULES (not occurrences) across all scripts that reference the block.
 static func count_usages(project: GyroProject, id: String) -> int:
 	var count := 0
 	if project == null:
@@ -313,6 +362,8 @@ static func count_usages(project: GyroProject, id: String) -> int:
 				count += 1
 	return count
 
+## Accepts both live GyroAction resources and raw dictionaries (flow pockets
+## store dicts), and recurses into nested `blocks`.
 static func _list_uses(arr: Array, id: String) -> bool:
 	for ev in arr:
 		var t := ""
@@ -331,6 +382,8 @@ static func _list_uses(arr: Array, id: String) -> bool:
 			return true
 	return false
 
+## Deletes the block and scrubs every reference to it from rule bodies and
+## from other custom block bodies (including nested pockets).
 static func remove_block_everywhere(project: GyroProject, id: String) -> void:
 	if project == null:
 		return
@@ -362,6 +415,8 @@ static func remove_block_everywhere(project: GyroProject, id: String) -> void:
 		if b != null:
 			_purge_actions_in_place(b.body, id)
 
+## Erases matching entries in place; recursion covers flow pockets so no
+## `custom:` reference survives inside an If/Repeat/Parallel body.
 static func _purge_actions_in_place(arr: Array, id: String) -> void:
 	var to_erase: Array = []
 	for ev in arr:
@@ -383,6 +438,11 @@ static func _purge_actions_in_place(arr: Array, id: String) -> void:
 	for ev in to_erase:
 		arr.erase(ev)
 
+#endregion
+
+#region Duplication
+
+## The copy lands next to the original: same pack, or the packless list.
 static func duplicate_block(project: GyroProject, b: GyroCustomBlock) -> GyroCustomBlock:
 	var nb := GyroCustomBlock.new()
 	nb.block_id = make_unique_id(project, b.block_id)
@@ -396,4 +456,6 @@ static func duplicate_block(project: GyroProject, b: GyroCustomBlock) -> GyroCus
 		pk.blocks.append(nb)
 	else:
 		project.custom_blocks.append(nb)
-	return nb	
+	return nb
+
+#endregion

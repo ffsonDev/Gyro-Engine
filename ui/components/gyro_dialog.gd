@@ -1,83 +1,91 @@
+## Standard confirm / alert dialog (title + wrapping body + OK/Cancel).
+##
+## The scene ships a plain body label; [_build] re-parents it into a
+## ScrollContainer created in code so long bodies scroll instead of pushing
+## the buttons off-screen. The scroll height is fitted to the measured text
+## in [_open_content] (150px reserved for title/buttons/padding).
+##
+## [member _danger] restyles the OK button red for destructive confirms.
 class_name GyroDialog
-extends Control
+extends BaseDialog
 
-signal confirmed
+var _title_text := ""
+var _body_text := ""
+var _ok_text := ""
+var _cancel_text := ""
+var _danger := false
+var _title: Label
+var _body: Label
+var _ok: Button
+var _cancel: Button
+var _body_scroll: ScrollContainer
 
-func _ready() -> void:
-	_apply_styles()
-	%Overlay.color = Color(0, 0, 0, 0)
-	%Overlay.gui_input.connect(func(event: InputEvent):
-		if GyroUI.is_tap(event):
-			_animate_out()
-	)
-	%OkButton.pressed.connect(func():
-		_animate_out(func(): confirmed.emit())
-	)
-	%CancelButton.pressed.connect(_animate_out)
+#region Build & configuration
 
-func _apply_styles() -> void:
-	GyroUI.apply_glass_style(%Panel)
+func _build() -> void:
+	_bind(%Overlay, %Panel)
+	_title = %TitleLabel
+	_body = %BodyLabel
+	_ok = %OkButton
+	_cancel = %CancelButton
+	_base_width = 400.0
+	_placement = DialogLayout.Placement.CENTER
+	var box := _panel.get_child(0) as VBoxContainer
+	box.add_theme_constant_override("separation", 8)
+	DialogStyles.style_title(_title)
+	DialogStyles.style_body(_body)
+	# Wrap the body label in a scroller, keeping its original layout slot.
+	_body_scroll = ScrollContainer.new()
+	_body_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_body_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var idx := _body.get_index()
+	box.remove_child(_body)
+	_body_scroll.add_child(_body)
+	box.add_child(_body_scroll)
+	box.move_child(_body_scroll, idx)
+	var ts := GyroTouchScroll.new()
+	add_child(ts)
+	ts.setup(_body_scroll, [_overlay])
+	_ok.get_parent().add_theme_constant_override("separation", 8)
+	DialogStyles.style_button(_cancel, "normal")
+	DialogStyles.style_button(_ok, "primary")
+	_ok.pressed.connect(_confirm)
+	_cancel.pressed.connect(close)
 
-	%TitleLabel.add_theme_color_override("font_color", DesignTokens.COLOR_TEXT_PRIMARY)
-	%TitleLabel.add_theme_font_size_override("font_size", DesignTokens.FONT_TITLE)
-	%BodyLabel.add_theme_color_override("font_color", DesignTokens.COLOR_TEXT_SECONDARY)
-	%BodyLabel.add_theme_font_size_override("font_size", DesignTokens.FONT_BODY)
+func setup(title: String, body: String, ok_text := "", cancel_text := "", danger := false) -> void:
+	_title_text = title
+	_body_text = body
+	_ok_text = ok_text
+	_cancel_text = cancel_text
+	_danger = danger
 
-	var btn_style := StyleBoxFlat.new()
-	btn_style.bg_color = DesignTokens.COLOR_SURFACE_1
-	btn_style.set_corner_radius_all(DesignTokens.RADIUS_MD)
-	btn_style.content_margin_left = DesignTokens.SPACING_LG
-	btn_style.content_margin_right = DesignTokens.SPACING_LG
-	btn_style.content_margin_top = DesignTokens.SPACING_MD
-	btn_style.content_margin_bottom = DesignTokens.SPACING_MD
-	var btn_hover := btn_style.duplicate() as StyleBoxFlat
-	btn_hover.bg_color = DesignTokens.COLOR_SURFACE_2
-	var btn_pressed := btn_style.duplicate() as StyleBoxFlat
-	btn_pressed.bg_color = DesignTokens.COLOR_ACCENT_SOFT
-	btn_pressed.border_width_bottom = 1
-	btn_pressed.border_color = DesignTokens.COLOR_BORDER
-	for btn in [%OkButton, %CancelButton]:
-		btn.add_theme_stylebox_override("normal", btn_style)
-		btn.add_theme_stylebox_override("hover", btn_hover)
-		btn.add_theme_stylebox_override("pressed", btn_pressed)
-		btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-		btn.add_theme_color_override("font_color", DesignTokens.COLOR_TEXT_PRIMARY)
-		btn.add_theme_font_size_override("font_size", DesignTokens.FONT_BODY)
+## Empty strings keep the values stored by [method setup].
+func open(title := "", body := "", ok_text := "", cancel_text := "", danger := false) -> void:
+	if title != "":
+		_title_text = title
+	if body != "":
+		_body_text = body
+	if ok_text != "":
+		_ok_text = ok_text
+	if cancel_text != "":
+		_cancel_text = cancel_text
+	_danger = danger
+	super.open()
 
-func open(title: String, body: String, ok_text: String = "", cancel_text: String = "") -> void:
-	if ok_text == "":
-		ok_text = GyroLang.t("ok")
-	if cancel_text == "":
-		cancel_text = GyroLang.t("cancel")
-	%TitleLabel.text = title
-	%BodyLabel.text = body
-	%OkButton.text = ok_text
-	%CancelButton.text = cancel_text
-	visible = true
-	_animate_in()
+#endregion
 
-func _animate_in() -> void:
-	%Panel.pivot_offset = %Panel.size * 0.5
-	%Panel.scale = Vector2(0.9, 0.9)
-	%Panel.modulate.a = 0.0
-	var tw := create_tween()
-	tw.set_parallel(true)
-	tw.tween_property(%Overlay, "color:a", 0.6, DesignTokens.ANIM_NORMAL)
-	tw.tween_property(%Panel, "scale", Vector2.ONE, DesignTokens.ANIM_SPRING).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tw.tween_property(%Panel, "modulate:a", 1.0, DesignTokens.ANIM_NORMAL).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+#region Lifecycle
 
-func _animate_out(callback: Callable = Callable()) -> void:
-	%Panel.pivot_offset = %Panel.size * 0.5
-	var tw := create_tween()
-	tw.set_parallel(true)
-	tw.tween_property(%Overlay, "color:a", 0.0, DesignTokens.ANIM_FAST)
-	tw.tween_property(%Panel, "scale", Vector2(0.9, 0.9), DesignTokens.ANIM_FAST).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-	tw.tween_property(%Panel, "modulate:a", 0.0, DesignTokens.ANIM_FAST)
-	tw.set_parallel(false)
-	tw.tween_callback(func():
-		visible = false
-		%Panel.scale = Vector2.ONE
-		%Panel.modulate.a = 1.0
-		if callback.is_valid():
-			callback.call()
-	)
+func _open_content() -> void:
+	_title.text = _title_text
+	_title.visible = true
+	_body.text = _body_text
+	_ok.text = _ok_text if _ok_text != "" else GyroLang.t("ok")
+	_cancel.text = _cancel_text if _cancel_text != "" else GyroLang.t("cancel")
+	DialogStyles.style_button(_ok, "danger" if _danger else "primary")
+	relayout()
+	# Size the scroller to the wrapped text so short bodies never scroll.
+	var inner := DialogLayout.width(_base_width) - DialogStyles.PAD_H * 2.0
+	_fit_scroll(_body_scroll, DialogStyles.text_height(_body, inner) + 4.0, 150.0)
+
+#endregion

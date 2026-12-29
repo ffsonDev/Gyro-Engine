@@ -1,3 +1,12 @@
+## Keeps the block UI in sync with the blueprint.
+##
+## Three strategies, cheapest last:
+## - [method rebuild]: full teardown (script switch, undo restore);
+## - [method rebuild_rule_only]: rebuild one rule body (field/pocket edits);
+## - [method rebuild_diff]: reorder/add/remove wrappers and rebuild only the
+##   rules whose signature changed (used by the debounced timer).
+##
+## Also applies drag-and-drop results to the underlying arrays.
 class_name BlockEditorRebuild
 extends RefCounted
 
@@ -16,6 +25,10 @@ func _init(ed: GyroBlockEditor, st: BlockEditorState, rnd: BlockRenderer, dd: Dr
 	flow_handler = fh
 	events_vbox = ev
 
+#region Signatures & full rebuild
+
+## Content fingerprint of a rule; nested pocket data is included because
+## flow_handler stores children inside action.data.
 func rule_signature(rule: GyroEventRule) -> String:
 	var conds: Array = []
 	for c_value in rule.conditions:
@@ -43,6 +56,12 @@ func rebuild() -> void:
 		editor._apply_rule_alpha(rule)
 		state._rule_sigs[rule] = rule_signature(rule)
 
+#endregion
+
+#region Partial rebuild
+
+## Rebuilds only the body of one rule card, keeping its header and position.
+## Falls back to a scheduled full diff if the wrapper is gone.
 func rebuild_rule_only(rule: GyroEventRule) -> void:
 	var wrapper = drag_drop.rule_wrappers.get(rule)
 	if wrapper == null or not is_instance_valid(wrapper):
@@ -53,6 +72,7 @@ func rebuild_rule_only(rule: GyroEventRule) -> void:
 		editor._schedule_rebuild()
 		return
 	var body = body_panel.get_child(0) as VBoxContainer
+	# Unregister hit-targets of this rule before their panels are freed.
 	var items_to_remove: Array = []
 	for item in drag_drop.drag_items:
 		if item.has("rule") and item.rule == rule:
@@ -67,6 +87,7 @@ func rebuild_rule_only(rule: GyroEventRule) -> void:
 		editor._field_callbacks.erase(key)
 	GyroUI.clear_children(body)
 	renderer._build_rule_body(body, rule)
+	drag_drop.invalidate_rects()
 	editor._apply_rule_alpha(rule)
 	state._rule_sigs[rule] = rule_signature(rule)
 
@@ -105,9 +126,16 @@ func _move_wrapper_to_index(wrapper: Control, index: int) -> void:
 	if wrapper.get_index() != index:
 		events_vbox.move_child(wrapper, index)
 
+#endregion
+
+#region Drop application
+
+## Mutates the blueprint arrays for a resolved drop, then rebuilds only the
+## affected rules. Index math accounts for removal-before-insert shifts.
 func apply_drop(drop: Dictionary) -> void:
 	if drop.is_empty():
 		return
+	# Rule cards can only be reordered against other rule cards.
 	if drag_drop.drag_kind == "rule":
 		if drop.get("type") != "item":
 			return
@@ -132,7 +160,6 @@ func apply_drop(drop: Dictionary) -> void:
 			if to_index >= 0 and to_index < events_vbox.get_child_count():
 				events_vbox.move_child(wrapper, to_index)
 		return
-
 	var source_array: Array = editor._find_source_array()
 	var target_array: Array = []
 	var drop_type: String = drop.get("type", "")
@@ -143,7 +170,6 @@ func apply_drop(drop: Dictionary) -> void:
 		target_array = flow_handler.get_array(drop.get("action"))
 	else:
 		target_array = editor._array_for(drop.get("rule"), drag_drop.drag_kind)
-
 	var from_index: int = source_array.find(drag_drop.drag_resource)
 	var to_index: int = 0
 	if drop_type == "item":
@@ -154,25 +180,22 @@ func apply_drop(drop: Dictionary) -> void:
 			to_index += 1
 	elif drop_type == "rule":
 		to_index = target_array.size()
-
 	if from_index < 0:
 		return
-
+	# Moving across arrays: if the item is already in the target, drop the
+	# stale copy first and compensate the insert index.
 	var existing_index_in_target: int = target_array.find(drag_drop.drag_resource)
 	if existing_index_in_target >= 0 and not is_same(source_array, target_array):
 		target_array.remove_at(existing_index_in_target)
 		if existing_index_in_target < to_index:
 			to_index -= 1
-
 	editor.undo_redo.push_undo()
 	source_array.remove_at(from_index)
 	if is_same(source_array, target_array) and to_index > from_index:
 		to_index -= 1
-
 	target_array.insert(to_index, drag_drop.drag_resource)
 	flow_handler.sync_all()
 	state.mark_dirty()
-
 	var changed_rules: Array = []
 	if drag_drop.drag_rule != null and drag_drop.drag_rule is GyroEventRule:
 		changed_rules.append(drag_drop.drag_rule)
@@ -182,6 +205,7 @@ func apply_drop(drop: Dictionary) -> void:
 		target_rule = item_dict.get("rule", null)
 	if target_rule != null and target_rule is GyroEventRule and not changed_rules.has(target_rule):
 		changed_rules.append(target_rule)
+	# Flow drops name the pocket action, not its rule — find the owning rule.
 	if drop_type == "flow":
 		var flow_action = drop.get("action", null)
 		for r_value in state.blueprint.rules:
@@ -189,8 +213,9 @@ func apply_drop(drop: Dictionary) -> void:
 			if r != null and r.actions.has(flow_action) and not changed_rules.has(r):
 				changed_rules.append(r)
 				break
-
 	for r in changed_rules:
 		rebuild_rule_only(r)
 	if changed_rules.is_empty():
 		editor._schedule_rebuild()
+
+#endregion

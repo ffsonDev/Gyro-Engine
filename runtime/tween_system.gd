@@ -1,7 +1,16 @@
+## Tween registry: at most one live [Tween] per object name.
+##
+## Starting any tween on an object kills its previous tween (documented
+## behavior: "a new tween on the same object interrupts the previous one").
+## Scale and rotation animate through [method Tween.tween_method] appliers
+## that re-anchor the global position, so the object's pivot stays fixed.
 class_name TweenSystem
 extends GyroSystem
 
+## object name -> the Tween currently driving it.
 var tweens := {}
+
+#region Dispatch
 
 func execute(action: GyroAction, payload: Dictionary) -> void:
 	match action.type:
@@ -16,13 +25,19 @@ func execute(action: GyroAction, payload: Dictionary) -> void:
 		"StopTween":
 			_action_stop_tween(action, payload)
 
+#endregion
+
+#region Tween creation
+
 func _action_tween(action: GyroAction, payload: Dictionary, kind: String) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	if target == null:
 		return
+	# Tweens are bound to the host node; without a tree they cannot run.
 	if host == null or not host.is_inside_tree():
 		return
 	_stop_tween_for(target.name)
+	# Sub-frame durations would finish before the first visual update.
 	var time := maxf(0.05, runtime._to_float(runtime._resolve_value(action.data.get("time", 1.0), payload)))
 	var tw := host.create_tween()
 	match str(action.data.get("ease", "linear")):
@@ -37,6 +52,7 @@ func _action_tween(action: GyroAction, payload: Dictionary, kind: String) -> voi
 				runtime._to_float(runtime._resolve_value(action.data.get("y", 0), payload))
 			), time)
 		"scale":
+			# Percent-based, read from the live scale so chained tweens compose.
 			var from_p: float = 100.0
 			if target is Control:
 				from_p = (target as Control).scale.x * 100.0
@@ -58,6 +74,7 @@ func _stop_tween_for(object_name: String) -> void:
 		(tw as Tween).kill()
 	tweens.erase(object_name)
 
+## An empty name stops every live tween (the block's "stop all" mode).
 func _action_stop_tween(action: GyroAction, payload: Dictionary) -> void:
 	var object_name := runtime._name_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	if object_name == "":
@@ -66,12 +83,21 @@ func _action_stop_tween(action: GyroAction, payload: Dictionary) -> void:
 	else:
 		_stop_tween_for(object_name)
 
+## Called by [ObjectSystem] so deleted objects leave no dangling tweens.
 func on_object_deleted(object_name: String) -> void:
 	_stop_tween_for(object_name)
 
+#endregion
+
+#region Pivot-preserving appliers
+
+## tween_property on scale/rotation would spin the node around its origin;
+## these appliers compensate the global position against the object pivot
+## on every step of the tween.
 func _apply_scale_percent(percent: float, target: Node) -> void:
 	var p := percent / 100.0
 	if target is Control:
+		# Controls own pivot_offset; Godot compensates internally.
 		(target as Control).scale = Vector2(p, p)
 		return
 	var root := target as Node2D
@@ -95,3 +121,5 @@ func _apply_rotation_deg(deg: float, target: Node) -> void:
 	root.rotation = deg_to_rad(deg)
 	var offset: Vector2 = root.to_global(piv) - root.global_position
 	root.global_position = pivot_global - offset
+
+#endregion

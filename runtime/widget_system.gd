@@ -1,5 +1,14 @@
+## UI widgets living on the StageUI layer.
+##
+## Creates LineEdit/TextEdit, HSlider/VSlider and CheckBox nodes by name and
+## wires each of them to emit `widget_changed` (payload: name / value) on user
+## interaction. Recreating a widget with an existing name frees the old node
+## **immediately** (not queue_free) so the name is reusable in the same frame.
+## Signal lambdas hold [WeakRef]s to avoid touching freed controls.
 class_name WidgetSystem
 extends GyroSystem
+
+#region Dispatch
 
 func execute(action: GyroAction, payload: Dictionary) -> void:
 	match action.type:
@@ -9,6 +18,10 @@ func execute(action: GyroAction, payload: Dictionary) -> void:
 		"GetWidgetText": _action_get_widget(action, payload)
 		"SetSliderValue": _action_set_slider(action, payload)
 		"SetToggleState": _action_set_toggle(action, payload)
+
+#endregion
+
+#region Create actions
 
 func _action_create_input(action: GyroAction, payload: Dictionary) -> void:
 	var stage := runtime._get_stage_ui()
@@ -57,7 +70,7 @@ func _action_create_input(action: GyroAction, payload: Dictionary) -> void:
 	stage.add_child(node)
 	runtime.invalidate_node_cache()
 	runtime.object_system.last_object_name = widget_name
-	
+
 func _action_create_slider(action: GyroAction, payload: Dictionary) -> void:
 	var stage: Control = runtime._get_stage_ui()
 	if stage == null:
@@ -90,7 +103,7 @@ func _action_create_slider(action: GyroAction, payload: Dictionary) -> void:
 	stage.add_child(slider)
 	runtime.invalidate_node_cache()
 	runtime.object_system.last_object_name = widget_name
-	
+
 func _action_create_toggle(action: GyroAction, payload: Dictionary) -> void:
 	var stage := runtime._get_stage_ui()
 	if stage == null:
@@ -122,6 +135,12 @@ func _action_create_toggle(action: GyroAction, payload: Dictionary) -> void:
 	runtime.invalidate_node_cache()
 	runtime.object_system.last_object_name = widget_name
 
+#endregion
+
+#region Read & write actions
+
+## Read precedence: text -> value -> button_pressed, so the same block works
+## for inputs, sliders and toggles.
 func _action_get_widget(action: GyroAction, payload: Dictionary) -> void:
 	var variable_name := str(action.data.get("variable", ""))
 	if variable_name == "":
@@ -145,3 +164,5 @@ func _action_set_toggle(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("widget", ""), payload))
 	if target != null and "button_pressed" in target:
 		target.set("button_pressed", runtime._to_bool(runtime._resolve_value(action.data.get("on", true), payload)))
+
+#endregion

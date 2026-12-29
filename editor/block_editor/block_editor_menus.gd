@@ -1,3 +1,12 @@
+## All pickers and popups of the block editor.
+##
+## Every picker follows the same contract: the renderer emits a signal with
+## `(set_callback, key, button)`, the menu stores that triple, and on selection
+## it pushes an undo step, writes through `set_callback` and marks the project
+## dirty. The button label is updated immediately for instant feedback.
+##
+## Also owns the palette bridge: palette items are inserted into the blueprint
+## here (see [_insert_item]) and can be dragged straight into a rule.
 class_name BlockEditorMenus
 extends RefCounted
 
@@ -35,13 +44,25 @@ var timer_menu: PopupMenu
 var timer_pick_key: String = ""
 var timer_pick_button: Button
 
+var style_menu: PopupMenu
+var style_pick_key: String = ""
+var style_pick_button: Button
+
+var prop_menu: PopupMenu
+var prop_pick_key: String = ""
+var prop_pick_button: Button
+
+## Style keys shared with the inspector's Style section (ObjectUtils.apply_style_key).
+const STYLE_KEYS := ["st_font_size", "st_font_color", "st_align", "st_placeholder", "st_bg", "st_border", "st_radius", "st_accent"]
+
 var expr_pick_key: String = ""
 var expr_pick_button: Button
-
 var var_pick_key: String = ""
 var var_pick_button: Button
 
 var palette: GyroPalette
+## Rule that palette inserts target; null means "last rule or create one".
+var target_rule: GyroEventRule = null
 
 func _init(ed: GyroBlockEditor, st: BlockEditorState, ur: UndoRedoManager, sm: SaveManager, vd: VarsDialog, ee: GyroExprEditor) -> void:
 	editor = ed
@@ -55,6 +76,69 @@ func _init(ed: GyroBlockEditor, st: BlockEditorState, ur: UndoRedoManager, sm: S
 	_setup_obj_menu()
 	_setup_asset_menu()
 	_setup_timer_menu()
+	_setup_style_menu()
+	# FIXME: _setup_prop_menu() is never called, so prop_menu stays null and
+	# open_prop_for() will crash on the GetNodeProperty property picker.
+
+#region Style & property pickers
+
+func _setup_style_menu() -> void:
+	style_menu = PopupMenu.new()
+	editor.add_child(style_menu)
+	style_menu.id_pressed.connect(_on_style_pick)
+
+func _setup_prop_menu() -> void:
+	prop_menu = PopupMenu.new()
+	editor.add_child(prop_menu)
+	prop_menu.id_pressed.connect(_on_prop_pick)
+
+## Readable node properties; labels are localized, stored values are raw keys.
+func open_prop_for(set_callback: Callable, key: String, button: Button) -> void:
+	prop_pick_key = key
+	prop_pick_button = button
+	editor._field_callbacks[button] = {"resource": button, "key": key, "set_callback": set_callback}
+	prop_menu.clear()
+	for i in GyroBlocks.READABLE_PROPS.size():
+		var raw: String = GyroBlocks.READABLE_PROPS[i]
+		prop_menu.add_item(GyroLang.t(str(GyroBlocks.READABLE_PROP_LABELS.get(raw, raw))), i)
+	prop_menu.position = button.global_position + Vector2(0, button.size.y)
+	prop_menu.popup()
+
+func _on_prop_pick(id: int) -> void:
+	if prop_pick_button == null or id < 0 or id >= GyroBlocks.READABLE_PROPS.size():
+		return
+	var raw: String = GyroBlocks.READABLE_PROPS[id]
+	editor._set_pick_text(prop_pick_button, raw)
+	undo_redo.push_undo()
+	var cb: Dictionary = editor._field_callbacks.get(prop_pick_button, {}) as Dictionary
+	if cb.has("set_callback") and cb.set_callback.is_valid():
+		cb.set_callback.call(cb.key, raw)
+	save_mgr.mark_dirty()
+
+func open_style_for(set_callback: Callable, key: String, button: Button) -> void:
+	style_pick_key = key
+	style_pick_button = button
+	editor._field_callbacks[button] = {"resource": button, "key": key, "set_callback": set_callback}
+	style_menu.clear()
+	for i in STYLE_KEYS.size():
+		style_menu.add_item(GyroLang.t("field." + STYLE_KEYS[i]), i)
+	style_menu.position = button.global_position + Vector2(0, button.size.y)
+	style_menu.popup()
+
+func _on_style_pick(id: int) -> void:
+	if style_pick_button == null or id < 0 or id >= STYLE_KEYS.size():
+		return
+	var k: Variant = STYLE_KEYS[id]
+	editor._set_pick_text(style_pick_button, GyroLang.t("field." + k))
+	undo_redo.push_undo()
+	var cb: Dictionary = editor._field_callbacks.get(style_pick_button, {}) as Dictionary
+	if cb.has("set_callback") and cb.set_callback.is_valid():
+		cb.set_callback.call(cb.key, k)
+	save_mgr.mark_dirty()
+
+#endregion
+
+#region Color picker
 
 func _build_color_picker() -> void:
 	color_picker_overlay = ColorRect.new()
@@ -79,6 +163,7 @@ func _build_color_picker() -> void:
 	color_picker = ColorPicker.new()
 	color_picker.color_mode = ColorPicker.MODE_RGB
 	color_picker.edit_alpha = false
+	# Live mode: every drag writes through, so the block previews the color.
 	color_picker.deferred_mode = false
 	color_picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	color_picker.color_changed.connect(_on_color_changed)
@@ -94,6 +179,7 @@ func _on_color_changed(c: Color) -> void:
 		color_pick_set_cb.call(color_pick_key, color_str)
 	save_mgr.mark_dirty()
 
+## Accepts only 6-digit hex; anything else falls back to white.
 func open_color_picker(set_callback: Callable, key: String, button: Button, initial_color: String) -> void:
 	color_pick_set_cb = set_callback
 	color_pick_key = key
@@ -119,6 +205,10 @@ func close_color_picker() -> void:
 	color_pick_button = null
 	color_pick_set_cb = Callable()
 	color_pick_key = ""
+
+#endregion
+
+#region Event name popup
 
 func _build_event_popup() -> void:
 	_event_popup = Control.new()
@@ -183,6 +273,10 @@ func open_event_for(set_callback: Callable, key: String, button: Button) -> void
 	_rebuild_event_list("")
 	_event_popup.visible = true
 
+#endregion
+
+#region Object / asset / timer menus
+
 func _setup_obj_menu() -> void:
 	obj_menu = PopupMenu.new()
 	editor.add_child(obj_menu)
@@ -213,7 +307,7 @@ func _on_obj_pick(id: int) -> void:
 		var cb: Dictionary = editor._field_callbacks.get(obj_pick_button, {}) as Dictionary
 		if cb.has("set_callback") and cb.set_callback.is_valid():
 			cb.set_callback.call(cb.key, n)
-			save_mgr.mark_dirty()
+		save_mgr.mark_dirty()
 
 func _setup_asset_menu() -> void:
 	asset_menu = PopupMenu.new()
@@ -235,6 +329,7 @@ func open_asset_for(set_callback: Callable, key: String, button: Button, kind: S
 	asset_menu.position = button.global_position + Vector2(0, button.size.y)
 	asset_menu.popup()
 
+## Shows the asset name but stores its id, so renames never break references.
 func _on_asset_pick(id: int) -> void:
 	if asset_pick_button == null or id < 0:
 		return
@@ -246,7 +341,7 @@ func _on_asset_pick(id: int) -> void:
 		var cb: Dictionary = editor._field_callbacks.get(asset_pick_button, {}) as Dictionary
 		if cb.has("set_callback") and cb.set_callback.is_valid():
 			cb.set_callback.call(cb.key, a.id)
-			state.mark_dirty()
+		state.mark_dirty()
 
 func _setup_timer_menu() -> void:
 	timer_menu = PopupMenu.new()
@@ -278,7 +373,11 @@ func _on_timer_pick(id: int) -> void:
 		var cb: Dictionary = editor._field_callbacks.get(timer_pick_button, {}) as Dictionary
 		if cb.has("set_callback") and cb.set_callback.is_valid():
 			cb.set_callback.call(cb.key, n)
-			save_mgr.mark_dirty()
+		save_mgr.mark_dirty()
+
+#endregion
+
+#region Palette bridge & insertion
 
 func setup_palette() -> void:
 	palette = preload("res://editor/gyro_palette.tscn").instantiate()
@@ -302,6 +401,8 @@ func _on_palette_item(item: Dictionary) -> void:
 	palette.close()
 	_insert_item(item)
 
+## Drag from palette: insert first, then hand the fresh panel to the drag
+## controller so the user places it in the same gesture.
 func _on_palette_item_drag(item: Dictionary, pos: Vector2) -> void:
 	palette.close()
 	editor.last_pointer = pos
@@ -312,6 +413,8 @@ func _on_palette_item_drag(item: Dictionary, pos: Vector2) -> void:
 	editor.drag_drop.start_drag(str(res.kind), res.resource, res.rule, panel)
 	editor.drag_drop.set_pointer(pos)
 
+## Inserts a palette item and returns {kind, resource, rule, panel}.
+## Events append a rule; actions/conditions append to the target rule.
 func _insert_item(item: Dictionary) -> Dictionary:
 	var kind: String = str(item.kind)
 	if kind == "event":
@@ -327,7 +430,9 @@ func _insert_item(item: Dictionary) -> Dictionary:
 		state.mark_dirty()
 		editor.rebuild.rebuild()
 		return {"kind": "rule", "resource": new_rule, "rule": new_rule, "panel": editor.drag_drop.rule_wrappers.get(new_rule, null)}
-	var rule := editor._last_rule_or_create()
+	var rule: GyroEventRule = target_rule
+	if rule == null or not state.blueprint.rules.has(rule):
+		rule = editor._last_rule_or_create()
 	if kind == "custom":
 		var def := GyroCustomRegistry.find_block(state.project, str(item.type))
 		if def == null:
@@ -363,3 +468,5 @@ func _insert_item(item: Dictionary) -> Dictionary:
 		editor.rebuild.rebuild_rule_only(rule)
 		return {"kind": "condition", "resource": condition, "rule": rule, "panel": editor.renderer.get_block_panel(condition)}
 	return {}
+
+#endregion

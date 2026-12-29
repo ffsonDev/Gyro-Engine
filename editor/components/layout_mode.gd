@@ -285,8 +285,8 @@ func _pick_node(pos: Vector2) -> Node:
 	var scene_pos := pos
 	var best: Node = null
 	var best_z := -9999
-	for child in stage.get_children():
-		var n := child as Node2D
+	for ov in ObjectUtils.collect_objects(stage):
+		var n := ov as Node2D
 		if n == null or not n.visible or n.name == "GameCamera":
 			continue
 		var aabb := host.runtime.object_system.get_aabb(n)

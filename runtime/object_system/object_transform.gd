@@ -1,3 +1,9 @@
+## Applies transform- and property-level blocks to live nodes.
+##
+## Every mutation keeps the cached AABB ([ObjectAABB]) and, when a physics
+## body exists, the collision shape in sync — callers never do that manually.
+## Node resolution accepts both names and live node references via
+## GyroEventRuntime._node_from_value.
 class_name ObjectTransform
 extends RefCounted
 
@@ -8,6 +14,10 @@ func _init(rt: GyroEventRuntime, a: ObjectAABB) -> void:
 	runtime = rt
 	aabb = a
 
+#region Movement & raw properties
+
+## "set" writes an absolute position and detaches the object from its screen
+## anchor (documented behavior); "delta" offsets the current position.
 func execute_move_node(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	if target == null or not (target is Node2D):
@@ -30,12 +40,15 @@ func execute_move_node(action: GyroAction, payload: Dictionary) -> void:
 	else:
 		target.position = current + Vector2(new_x, new_y)
 	aabb.update_aabb(target)
+	# Re-base the anchor offset so later resizes keep the new position.
 	if target.has_meta("gyro_anchor") and str(target.get_meta("gyro_anchor")) != "":
 		var anchor := str(target.get_meta("gyro_anchor"))
-		var vp: Variant = runtime.host.get_viewport_rect().size
-		var anchor_pt: Variant = runtime.host.anchor_point(vp, anchor)
+		var anchor_pt: Vector2 = runtime.host.anchor_local(target, anchor)
 		target.set_meta("gyro_anchor_offset", target.position - anchor_pt)
 
+## Generic property writer; the whitelist lives in
+## [constant GyroEventRuntime.ALLOWED_NODE_PROPERTIES] so project logic cannot
+## reach engine-internal properties.
 func execute_set_node_property(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	if target == null:
@@ -102,6 +115,12 @@ func execute_set_node_property(action: GyroAction, payload: Dictionary) -> void:
 			elif visual is Polygon2D:
 				(visual as Polygon2D).color = color
 
+#endregion
+
+#region Size, rotation, scale, layer, pivot
+
+## Resizes the visual while keeping the object pinned at its pivot;
+## polygons are rescaled point-wise, sprites via scale, labels via rect.
 func execute_set_size(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	if target == null:
@@ -141,6 +160,8 @@ func execute_set_size(action: GyroAction, payload: Dictionary) -> void:
 		for p in pg.polygon:
 			new_poly.append(p * Vector2(sx, sy))
 		pg.polygon = new_poly
+	# Pivot compensation: the visual grows around its own origin, so pull the
+	# root back until the pivot lands where it was before the resize.
 	if old_size.x > 0.0 and old_size.y > 0.0:
 		var piv2 := ObjectUtils.get_pivot(node_2d)
 		var offset: Vector2 = node_2d.to_global(piv2) - node_2d.global_position
@@ -148,6 +169,7 @@ func execute_set_size(action: GyroAction, payload: Dictionary) -> void:
 	if runtime.physics_system != null:
 		runtime.physics_system.update_collision_shape(node_2d)
 
+## "set" writes an absolute angle, "add" accumulates onto the current one.
 func execute_set_rotation(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	if target == null or not (target is Node2D):
@@ -164,6 +186,7 @@ func execute_set_rotation(action: GyroAction, payload: Dictionary) -> void:
 	root.global_position = pivot_global - offset
 	aabb.update_aabb(root)
 
+## Percent applies uniformly; x/y allow non-uniform scales (both in percent).
 func execute_set_scale(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	if target == null or not (target is Node2D):
@@ -174,7 +197,6 @@ func execute_set_scale(action: GyroAction, payload: Dictionary) -> void:
 		return
 	var piv := ObjectUtils.get_pivot(root)
 	var pivot_global: Vector2 = root.to_global(piv)
-	var old_scale: Vector2 = visual.scale
 	var percent: Variant = action.data.get("percent", null)
 	var xv: Variant = action.data.get("x", null)
 	var yv: Variant = action.data.get("y", null)
@@ -201,6 +223,8 @@ func execute_change_layer(action: GyroAction, payload: Dictionary) -> void:
 	var dir := int(runtime._to_float(runtime._resolve_value(action.data.get("dir", 1), payload)))
 	target.z_index = int(target.z_index) + dir
 
+## Pivot is stored as a fraction of the visual bounds (meta "gyro_pivot");
+## Controls use the native pivot_offset instead.
 func execute_set_pivot(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	if target == null or not (target is Node2D):
@@ -221,6 +245,7 @@ func execute_set_pivot(action: GyroAction, payload: Dictionary) -> void:
 	if runtime.physics_system != null:
 		runtime.physics_system.update_collision_shape(root)
 
+## Points the object's +X axis at the target (turrets, arrows, projectiles).
 func execute_face_object(action: GyroAction, payload: Dictionary) -> void:
 	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	var other := runtime._node_from_value(runtime._resolve_value(action.data.get("target", ""), payload))
@@ -228,3 +253,64 @@ func execute_face_object(action: GyroAction, payload: Dictionary) -> void:
 		return
 	var d: Vector2 = (other as Node2D).position - (target as Node2D).position
 	(target as Node2D).rotation = atan2(d.y, d.x)
+
+#endregion
+
+#region Property reads (GetNodeProperty)
+
+## Writes one readable property into a variable. Sizes come from the AABB;
+## scale/opacity are reported in percent to match the write-side semantics.
+func execute_get_node_property(action: GyroAction, payload: Dictionary) -> void:
+	var target := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
+	var variable_name := str(action.data.get("variable", ""))
+	if target == null or variable_name == "":
+		return
+	runtime.variables[variable_name] = _read_prop(target, str(action.data.get("property", "")))
+
+func _read_prop(target: Node, prop: String) -> Variant:
+	match prop:
+		"x":
+			return target.position.x if "position" in target else 0.0
+		"y":
+			return target.position.y if "position" in target else 0.0
+		"w":
+			return aabb.get_aabb(target).size.x
+		"h":
+			return aabb.get_aabb(target).size.y
+		"rotation":
+			return rad_to_deg(target.rotation) if "rotation" in target else 0.0
+		"scale":
+			return (target.scale.x if "scale" in target else 1.0) * 100.0
+		"visible":
+			return bool(target.visible) if "visible" in target else true
+		"opacity":
+			return (target.modulate.a if "modulate" in target else 1.0) * 100.0
+		"z_index":
+			return int(target.z_index) if "z_index" in target else 0
+		"text":
+			var lb := ObjectUtils.get_label(target)
+			if lb != null:
+				return lb.text
+			if "text" in target:
+				return target.get("text")
+			return ""
+		"value":
+			return target.get("value") if "value" in target else 0.0
+		"on":
+			if "button_pressed" in target:
+				return bool(target.get("button_pressed"))
+			return false
+		"color":
+			var visual := ObjectUtils.get_visual(target)
+			if visual is Sprite2D:
+				return (visual as Sprite2D).modulate
+			if visual is Polygon2D:
+				return (visual as Polygon2D).color
+			if visual is Label:
+				return (visual as Label).get_theme_color("font_color")
+			if visual is Light2D:
+				return (visual as Light2D).color
+			return target.modulate if "modulate" in target else Color.WHITE
+	return null
+
+#endregion

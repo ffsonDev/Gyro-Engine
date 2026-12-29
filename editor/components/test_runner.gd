@@ -42,6 +42,7 @@ func start(project: GyroProject, project_path: String) -> void:
 	if _editor == null or not _editor.is_inside_tree():
 		return
 	
+	GyroDisplay.push_runtime(project.settings if project != null else null)
 	host = GyroEventHost.new()
 	if _merged_blueprint.is_valid():
 		host.blueprint = _merged_blueprint.call()
@@ -277,6 +278,7 @@ func _on_layout_object_moved(obj_name: String, pos: Vector2) -> void:
 func stop() -> void:
 	_kill_tween()
 	var was_running := host != null or layout != null
+	GyroDisplay.pop_runtime()
 	if layout != null:
 		if layout.has_method("cleanup"):
 			layout.call("cleanup")

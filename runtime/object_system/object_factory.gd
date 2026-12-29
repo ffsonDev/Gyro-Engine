@@ -1,10 +1,17 @@
+## Creates runtime objects from block actions.
+##
+## Every "create" block funnels through here: the factory pulls a node from
+## [ObjectPool], attaches a type-specific visual child, applies anchors and
+## registers the result in the object caches. Creating an object under an
+## existing name replaces the old one immediately (documented semantics:
+## object names are unique on the Stage).
 class_name ObjectFactory
 extends RefCounted
 
 var runtime: GyroEventRuntime
 var pool: ObjectPool
 var aabb: ObjectAABB
-
+## Name of the last created object; powers palette defaults ("node: last").
 var last_object_name := ""
 var object_counter := 0
 
@@ -12,6 +19,8 @@ func _init(rt: GyroEventRuntime, p: ObjectPool, a: ObjectAABB) -> void:
 	runtime = rt
 	pool = p
 	aabb = a
+
+#region Create actions
 
 func execute_create(action: GyroAction, payload: Dictionary) -> void:
 	var stage := runtime._get_stage()
@@ -25,8 +34,9 @@ func execute_create(action: GyroAction, payload: Dictionary) -> void:
 	if old != null:
 		runtime.object_system.on_object_deleted(obj_name)
 		old.get_parent().remove_child(old)
+		# free(), not queue_free(): the name must be reusable this same frame.
 		old.free()
-	runtime.invalidate_node_cache()
+		runtime.invalidate_node_cache()
 	var root := pool.get_from_pool()
 	root.name = obj_name
 	var visual: Node = null
@@ -61,6 +71,7 @@ func execute_create(action: GyroAction, payload: Dictionary) -> void:
 			var fs := int(runtime._to_float(runtime._resolve_value(action.data.get("size", 24), payload)))
 			if fs > 0:
 				lb.add_theme_font_size_override("font_size", fs)
+			# Fixed box + wrap + clip keep the label inside its declared size.
 			lb.custom_minimum_size = Vector2(w, h)
 			lb.size = Vector2(w, h)
 			lb.clip_contents = true
@@ -74,8 +85,9 @@ func execute_create(action: GyroAction, payload: Dictionary) -> void:
 				var tex := runtime._load_texture_ref(texture_ref)
 				if tex != null:
 					sp.texture = tex
-					if w > 0 and h > 0:
-						sp.scale = Vector2(w / maxf(1.0, tex.get_width()), h / maxf(1.0, tex.get_height()))
+				# w/h are the target size: scale the texture to fit them.
+				if w > 0 and h > 0:
+					sp.scale = Vector2(w / maxf(1.0, tex.get_width()), h / maxf(1.0, tex.get_height()))
 			sp.modulate = color
 			visual = sp
 		"circle":
@@ -85,6 +97,7 @@ func execute_create(action: GyroAction, payload: Dictionary) -> void:
 			var r := maxf(1.0, runtime._to_float(runtime._resolve_value(action.data.get("radius", 50), payload)))
 			sp.scale = Vector2(r * 2.0 / 64.0, r * 2.0 / 64.0)
 			sp.modulate = color
+			# Hint for PhysicsSystem: derive a CircleShape2D, not a rectangle.
 			root.set_meta("gyro_shape", "circle")
 			visual = sp
 	if visual == null:
@@ -99,9 +112,7 @@ func execute_create(action: GyroAction, payload: Dictionary) -> void:
 	var anchor_str := str(action.data.get("anchor", "free"))
 	if anchor_str != "" and anchor_str != "free":
 		root.set_meta("gyro_anchor", anchor_str)
-	var vp: Variant = runtime.host.get_viewport_rect().size
-	var anchor_pt: Variant = runtime.host.anchor_point(vp, anchor_str)
-	root.set_meta("gyro_anchor_offset", base_pos)
+		root.set_meta("gyro_anchor_offset", base_pos)
 	stage.add_child(root)
 	runtime.invalidate_node_cache()
 	runtime.object_system.update_aabb(root)
@@ -110,6 +121,8 @@ func execute_create(action: GyroAction, payload: Dictionary) -> void:
 	if variable_name != "":
 		runtime.variables[variable_name] = root
 
+## CreateSprite / CreateText share execute_create by temporarily rewriting
+## the action; the original type and data are restored afterwards.
 func execute_create_typed(action: GyroAction, payload: Dictionary, forced_type: String, allowed: Array) -> void:
 	var backup_data := action.data.duplicate(true)
 	var backup_type := action.type
@@ -124,6 +137,8 @@ func execute_create_typed(action: GyroAction, payload: Dictionary, forced_type: 
 	action.type = backup_type
 	action.data = backup_data
 
+## Groups are visual-less containers: other objects reparent into them and
+## inherit the group transform.
 func execute_create_group(action: GyroAction, payload: Dictionary) -> void:
 	var stage := runtime._get_stage()
 	if stage == null:
@@ -147,6 +162,7 @@ func execute_create_group(action: GyroAction, payload: Dictionary) -> void:
 	runtime.invalidate_node_cache()
 	last_object_name = group_name
 
+## Reparents while preserving the global position, so grouping never "jumps".
 func execute_add_to_group(action: GyroAction, payload: Dictionary) -> void:
 	var node := runtime._node_from_value(runtime._resolve_value(action.data.get("node", ""), payload))
 	var group := runtime._node_from_value(runtime._resolve_value(action.data.get("group", ""), payload))
@@ -162,6 +178,11 @@ func execute_add_to_group(action: GyroAction, payload: Dictionary) -> void:
 	group.add_child(node)
 	(node as Node2D).global_position = gp
 
+#endregion
+
+#region Sprite animations & primitives
+
+## Slices a spritesheet into AtlasTexture frames: left-to-right, top-to-bottom.
 func execute_create_sprite_anim(action: GyroAction, payload: Dictionary) -> void:
 	var stage := runtime._get_stage()
 	if stage == null: return
@@ -225,6 +246,7 @@ func execute_create_circle(action: GyroAction, payload: Dictionary) -> void:
 	sp.scale = Vector2(r * 2.0 / 64.0, r * 2.0 / 64.0)
 	sp.modulate = runtime._parse_color(str(runtime._resolve_value(action.data.get("color", "#ffffff"), payload)))
 	root.add_child(sp)
+	# Optional outline ring; width 0 means "no border".
 	var border_w := runtime._to_float(runtime._resolve_value(action.data.get("border_w", 0), payload))
 	if border_w > 0:
 		var border := ObjectUtils.make_circle_border(
@@ -242,6 +264,8 @@ func execute_create_circle(action: GyroAction, payload: Dictionary) -> void:
 	runtime.invalidate_node_cache()
 	last_object_name = obj_name
 
+## Lines store point 1 as the node origin and point 2 relative to it, so
+## moving/rotating the node moves the whole segment.
 func execute_create_line(action: GyroAction, payload: Dictionary) -> void:
 	var stage := runtime._get_stage()
 	if stage == null: return
@@ -273,6 +297,14 @@ func execute_create_line(action: GyroAction, payload: Dictionary) -> void:
 	runtime.invalidate_node_cache()
 	last_object_name = obj_name
 
+#endregion
+
+#region Spawn
+
+## Instantiates a user-imported .tscn as a live node.
+## NOTE(security): embedded scripts inside a spawned scene execute with the
+## app's permissions — this is inherent to Godot mod loading and is documented
+## for the Spawn block ("scene must be imported as 'other'").
 func execute_spawn(action: GyroAction, payload: Dictionary) -> void:
 	if runtime.host == null:
 		return
@@ -319,3 +351,5 @@ func execute_spawn(action: GyroAction, payload: Dictionary) -> void:
 	var variable_name := str(action.data.get("variable", ""))
 	if variable_name != "":
 		runtime.variables[variable_name] = instance
+
+#endregion

@@ -1,14 +1,25 @@
+## Global library of user-defined expression functions.
+##
+## Stored in `user://gyro_functions.json` (author-side, shared by all
+## projects) and hooked into the expression evaluator once via
+## [method install]. A function is validated on create/edit and resolved at
+## evaluation time with the caller's context plus its bound parameters.
+##
+## Safety limits: recursion depth, parameter count, expression length and a
+## reserved-name list that prevents shadowing built-in functions/keywords.
 class_name GyroFunctions
 extends RefCounted
 
 const PATH := "user://gyro_functions.json"
 const VERSION := 1
 const MAGIC := "GYROFN1"
+## Recursion guard for nested/self calls.
 const MAX_DEPTH := 8
 const MAX_PARAMS := 8
 const MAX_EXPR := 1024
+## Decompression-bomb guard for imported function files.
 const MAX_RAW_SIZE := 1048576
-
+## Names a custom function may never take (built-ins + literals + operators).
 const RESERVED := [
 	"min", "max", "abs", "round", "floor", "ceil", "clamp", "rand", "randi",
 	"len", "num", "text", "sqrt", "pow", "sin", "cos", "tan", "atan2", "sign",
@@ -17,15 +28,21 @@ const RESERVED := [
 	"offset_x", "offset_y", "center_x", "center_y", "pointer_x", "pointer_y",
 	"time", "now", "obj_x", "obj_y", "obj_w", "obj_h", "obj_rot",
 	"dist", "angle_to", "exists", "vel_x", "vel_y",
-	"true", "false", "and", "or", "not"
+	"true", "false", "and", "or", "not",
 ]
 
 static var _items: Array = []
 static var _loaded := false
+## Current recursion depth across nested resolve() calls.
 static var _depth := 0
+## Functions currently on the resolve stack (self-recursion guard).
 static var _active := {}
+## Last serialized payload; skips redundant disk writes.
 static var _last_written := ""
 
+#region Library storage
+
+## Wires the evaluator's custom-function hook. Called once at app start.
 static func install() -> void:
 	GyroExpression.custom_fn = func(n: String, a: Array) -> Variant:
 		return GyroFunctions.resolve(n, a)
@@ -57,6 +74,7 @@ static func _load() -> void:
 	if parsed is Dictionary:
 		_items = from_array((parsed as Dictionary).get("functions", []))
 
+## Atomic write (tmp + rename); identical payloads are not rewritten.
 static func save() -> void:
 	_load()
 	var payload := JSON.stringify({"version": VERSION, "functions": to_array(_items)}, "  ")
@@ -75,12 +93,47 @@ static func save() -> void:
 		return
 	var rename_err := DirAccess.rename_absolute(tmp, PATH)
 	if rename_err != OK and FileAccess.file_exists(PATH):
+		# Some platforms refuse to rename over an existing file.
 		DirAccess.remove_absolute(PATH)
 		rename_err = DirAccess.rename_absolute(tmp, PATH)
 	if rename_err != OK:
 		DirAccess.remove_absolute(tmp)
 		return
 	_last_written = payload
+
+## Replaces the library from a project-embedded copy (project open).
+static func install_from_array(raw: Variant) -> void:
+	_loaded = true
+	_items = from_array(raw)
+	_depth = 0
+	_active.clear()
+
+## Merges functions coming from a project file into the global library.
+## Identical definitions are skipped; name collisions are renamed and
+## reported so the caller can tell the user.
+static func adopt(raw: Variant) -> Array:
+	_load()
+	var report: Array = []
+	for v in from_array(raw):
+		var f := v as GyroCustomFunction
+		if f == null:
+			continue
+		var existing := find(f.func_name)
+		if existing != null:
+			var same := existing.expression == f.expression and JSON.stringify(existing.params) == JSON.stringify(f.params)
+			if same:
+				continue
+			var old := f.func_name
+			f.func_name = unique_name(old)
+			report.append("%s -> %s" % [old, f.func_name])
+		_items.append(f)
+	if not report.is_empty():
+		save()
+	return report
+
+#endregion
+
+#region Serialization
 
 static func to_dict(f: GyroCustomFunction) -> Dictionary:
 	return {
@@ -111,6 +164,7 @@ static func to_array(list: Array) -> Array:
 			out.append(to_dict(f))
 	return out
 
+## Drops entries without a name so a corrupt file cannot poison the library.
 static func from_array(raw: Variant) -> Array:
 	var out: Array = []
 	if raw is Array:
@@ -121,32 +175,12 @@ static func from_array(raw: Variant) -> Array:
 					out.append(f)
 	return out
 
-static func install_from_array(raw: Variant) -> void:
-	_loaded = true
-	_items = from_array(raw)
-	_depth = 0
-	_active.clear()
+#endregion
 
-static func adopt(raw: Variant) -> Array:
-	_load()
-	var report: Array = []
-	for v in from_array(raw):
-		var f := v as GyroCustomFunction
-		if f == null:
-			continue
-		var existing := find(f.func_name)
-		if existing != null:
-			var same := existing.expression == f.expression and JSON.stringify(existing.params) == JSON.stringify(f.params)
-			if same:
-				continue
-			var old := f.func_name
-			f.func_name = unique_name(old)
-			report.append("%s -> %s" % [old, f.func_name])
-		_items.append(f)
-	if not report.is_empty():
-		save()
-	return report
+#region Validation
 
+## Identifier rules mirror expression variable names: letters/digits/underscore,
+## not starting with a digit, capped at 32 chars.
 static func is_valid_identifier(s: String) -> bool:
 	if s == "" or s.length() > 32:
 		return false
@@ -159,6 +193,8 @@ static func is_valid_identifier(s: String) -> bool:
 			return false
 	return true
 
+## Returns "" when valid, otherwise a localization key describing the problem.
+## Parameters must be unique valid identifiers and must not shadow reserved names.
 static func validate(fname: String, params: Array, expr: String, ignore: GyroCustomFunction = null) -> String:
 	if not is_valid_identifier(fname):
 		return "function_bad_name"
@@ -191,6 +227,10 @@ static func unique_name(desired: String) -> String:
 		i += 1
 	return candidate
 
+#endregion
+
+#region Mutation
+
 static func add(f: GyroCustomFunction) -> void:
 	_load()
 	_items.append(f)
@@ -201,6 +241,15 @@ static func remove(f: GyroCustomFunction) -> void:
 	_items.erase(f)
 	save()
 
+#endregion
+
+#region Evaluation
+
+## Called by the expression evaluator for unknown function names.
+## Returns null on depth overflow, self-recursion, unknown name or arity
+## mismatch — callers cannot distinguish those from a legitimate null result.
+## The body is evaluated in the CALLER's context (vars/payload/extra) with the
+## arguments bound as an extra parameter frame.
 static func resolve(fname: String, args: Array) -> Variant:
 	if _depth >= MAX_DEPTH or _active.has(fname):
 		return null
@@ -228,6 +277,11 @@ static func resolve(fname: String, args: Array) -> Variant:
 		return null
 	return out[0]
 
+#endregion
+
+#region Function files
+
+## Single-function export uses the same container shape as packs.
 static func export_function(f: GyroCustomFunction, dest_path: String) -> bool:
 	if f == null:
 		return false
@@ -250,6 +304,8 @@ static func export_function(f: GyroCustomFunction, dest_path: String) -> bool:
 	file.close()
 	return true
 
+## Validates the imported function; a name collision is auto-renamed instead
+## of failing, so sharing a function never blocks the receiver.
 static func import_function(src_path: String) -> Dictionary:
 	var file := FileAccess.open(src_path, FileAccess.READ)
 	if file == null:
@@ -284,3 +340,5 @@ static func import_function(src_path: String) -> Dictionary:
 		return {"ok": false, "error": err}
 	add(f)
 	return {"ok": true, "name": f.func_name}
+
+#endregion

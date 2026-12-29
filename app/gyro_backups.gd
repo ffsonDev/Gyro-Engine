@@ -1,8 +1,27 @@
+## Per-project snapshot backups.
+##
+## Layout next to `<project>.json`:
+## - `<project>.backups/<stamp>.json` — a validated copy of the project file;
+## - `<project>.backups/<stamp>.files/` — a copy of the asset tree (only when
+##   the project has one);
+## - `<project>.backups/.last_backup_time` — hidden marker driving the
+##   interval gate so "unchanged since last backup" projects are skipped cheaply.
+##
+## At most [constant MAX_BACKUPS] snapshots are kept; pruning removes the
+## oldest JSON together with its `.files` sibling.
+##
+## Scheduled backups may run on a background thread ([method make_backup_async],
+## single worker — a second concurrent request fails fast); the manual entry
+## points ([method make_backup], [method make_backup_force]) are synchronous.
 class_name GyroBackups
 extends RefCounted
 
 const MAX_BACKUPS := 3
 
+#region Background worker
+
+## Thread wrapper. `_finish` is deferred so the thread is joined on the main
+## thread and the static [_worker] slot is released there.
 class _Worker extends RefCounted:
 	var thread: Thread
 	var on_done: Callable
@@ -21,13 +40,9 @@ class _Worker extends RefCounted:
 		if on_done.is_valid():
 			on_done.call(ok)
 
+## Only one backup job at a time; a busy worker reports failure immediately
+## instead of queueing (backups are best-effort, never blocking).
 static var _worker: _Worker = null
-
-static func make_backup(project_path: String) -> bool:
-	return _make_backup(project_path, false, GyroAppSettings.load_settings())
-
-static func make_backup_force(project_path: String) -> bool:
-	return _make_backup(project_path, true, GyroAppSettings.load_settings())
 
 static func make_backup_async(project_path: String, force := true, on_done := Callable()) -> void:
 	if _worker != null:
@@ -43,6 +58,24 @@ static func make_backup_async(project_path: String, force := true, on_done := Ca
 	_worker = w
 	w.thread.start(w.run)
 
+#endregion
+
+#region Public entry points
+
+## Interval-gated backup (respects user settings).
+static func make_backup(project_path: String) -> bool:
+	return _make_backup(project_path, false, GyroAppSettings.load_settings())
+
+## Unconditional backup (burger menu, pre-export).
+static func make_backup_force(project_path: String) -> bool:
+	return _make_backup(project_path, true, GyroAppSettings.load_settings())
+
+#endregion
+
+#region Backup creation
+
+## Gate order: settings -> interval -> content change. A project that was not
+## modified since the last backup never touches the disk.
 static func _make_backup(project_path: String, force: bool, settings: GyroAppSettings = null) -> bool:
 	if project_path == "":
 		return false
@@ -65,11 +98,14 @@ static func _make_backup(project_path: String, force: bool, settings: GyroAppSet
 	var backup_dir := base + ".backups"
 	if DirAccess.make_dir_recursive_absolute(backup_dir) != OK:
 		return false
-	var dst := backup_dir + "/" + _stamp() + ".json"
+	var dst := backup_dir + "/" + stamp() + ".json"
 	if FileAccess.file_exists(dst):
-		dst = backup_dir + "/" + _stamp() + "_" + str(Time.get_ticks_msec()) + ".json"
+		# Same-second collision: disambiguate with the monotonic clock.
+		dst = backup_dir + "/" + stamp() + "_" + str(Time.get_ticks_msec()) + ".json"
 	if DirAccess.copy_absolute(project_path, dst) != OK:
 		return false
+	# Never keep a backup that cannot be parsed back — it would be worse
+	# than no backup at all.
 	if not _is_valid_project_json(dst):
 		DirAccess.remove_absolute(dst)
 		return false
@@ -83,9 +119,10 @@ static func _make_backup(project_path: String, force: bool, settings: GyroAppSet
 static func _changed_since(project_path: String, last_time: float) -> bool:
 	return FileAccess.get_modified_time(project_path) > last_time
 
-static func _stamp() -> String:
+## Filesystem-safe timestamp: "YYYYMMDDHHMMSS".
+static func stamp() -> String:
 	var s := Time.get_datetime_string_from_system()
-	return s.replace(":", "-").replace("T", "_").split(".")[0]
+	return s.replace(":", "-").replace("T", "").split(".")[0]
 
 static func _is_valid_project_json(path: String) -> bool:
 	var f := FileAccess.open(path, FileAccess.READ)
@@ -96,6 +133,14 @@ static func _is_valid_project_json(path: String) -> bool:
 	var json := JSON.new()
 	return json.parse(text) == OK and json.data is Dictionary
 
+#endregion
+
+#region Restore
+
+## Swaps the project back from a backup.
+## Ordering invariant: the `.files` tree is moved aside FIRST and the project
+## JSON is copied LAST, so a failure mid-restore never leaves a half-written
+## project — the trash rename is rolled back instead.
 static func restore_backup(project_path: String, backup_path: String) -> bool:
 	if not FileAccess.file_exists(backup_path):
 		return false
@@ -121,6 +166,11 @@ static func restore_backup(project_path: String, backup_path: String) -> bool:
 		_remove_dir(trash)
 	return true
 
+#endregion
+
+#region Listing & info
+
+## Newest first (reverse-sorted stamps sort chronologically).
 static func list_backups(project_path: String) -> Array:
 	var base := project_path.replace("\\", "/").get_basename()
 	var dir := DirAccess.open(base + ".backups")
@@ -136,6 +186,7 @@ static func list_backups(project_path: String) -> Array:
 			result.append(base + ".backups/" + name)
 	return result
 
+## Display size = project JSON + the whole `.files` sibling tree.
 static func backup_info(backup_path: String) -> Dictionary:
 	var size := 0
 	var f := FileAccess.open(backup_path, FileAccess.READ)
@@ -163,6 +214,10 @@ static func _dir_size(dir_path: String) -> int:
 		total += _dir_size(dir_path + "/" + str(dn))
 	return total
 
+#endregion
+
+#region Interval bookkeeping & pruning
+
 static func _get_last_backup_time(project_path: String) -> float:
 	var f := FileAccess.open(project_path.get_basename() + ".backups/.last_backup_time", FileAccess.READ)
 	if f == null:
@@ -179,6 +234,8 @@ static func _set_last_backup_time(project_path: String, time: float) -> void:
 		f.store_string(str(time))
 		f.close()
 
+## Drops everything beyond [constant MAX_BACKUPS], oldest first, including
+## each snapshot's `.files` copy.
 static func _prune(backup_dir: String) -> void:
 	var dir := DirAccess.open(backup_dir)
 	if dir == null:
@@ -193,6 +250,10 @@ static func _prune(backup_dir: String) -> void:
 		var old_path := backup_dir + "/" + old
 		_remove_dir(old_path.get_basename() + ".files")
 		DirAccess.remove_absolute(old_path)
+
+#endregion
+
+#region Directory helpers
 
 static func _copy_dir(src_abs: String, dst_abs: String) -> void:
 	DirAccess.make_dir_recursive_absolute(dst_abs)
@@ -213,3 +274,5 @@ static func _remove_dir(abs_path: String) -> void:
 	for d in dir.get_directories():
 		_remove_dir(abs_path + "/" + str(d))
 	DirAccess.remove_absolute(abs_path)
+
+#endregion

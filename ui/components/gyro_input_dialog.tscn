@@ -31,6 +31,7 @@ grow_horizontal = 2
 grow_vertical = 2
 
 [node name="VBox" type="VBoxContainer" parent="Panel" unique_id=1596235538]
+unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/separation = 12
 
@@ -43,6 +44,7 @@ unique_name_in_owner = true
 layout_mode = 2
 
 [node name="Row" type="HBoxContainer" parent="Panel/VBox" unique_id=693850118]
+unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/separation = 8
 
