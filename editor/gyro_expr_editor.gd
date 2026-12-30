@@ -429,9 +429,11 @@ func _detach_top() -> void:
 
 #region Open / close
 
-## FIXME: no guard for an already-open sheet — a second open() restarts the
-## slide animation (GyroBlockEditor._open_expr_for currently calls it twice).
+## A second open while visible (and not closing) is ignored, so double
+## invocations do not restart the slide animation.
 func open(initial: String, var_names: Array, param_names: Array = [], object_names: Array = []) -> void:
+	if visible and not _closing:
+		return
 	_var_names = var_names.duplicate()
 	_param_names = param_names.duplicate()
 	_object_names = object_names.duplicate()

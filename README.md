@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="roundedicon.png" width="200" alt="Gyro Engine">
+  <img src="roundedicon.png" width="150" alt="Gyro Engine">
 </p>
 
 # Gyro Engine
 
-Gyro Engine is a visual game engine for Android. Games are created with event-driven block scripts and a node-based scene editor; the engine itself is built on Godot 4. Projects, assets and builds are managed entirely on the device, including signing and exporting Android APKs without an external toolchain.
+Gyro Engine is a visual game engine for Android. Games are created with event-driven block scripts and a node-based scene editor; the engine itself is built on Godot. Projects, assets and builds are managed entirely on the device, including signing and exporting Android APKs without an external toolchain.
 
 ## Features
 

@@ -40,7 +40,7 @@ func rule_signature(rule: GyroEventRule) -> String:
 		var a := a_value as GyroAction
 		if a != null:
 			acts.append({"type": a.type, "data": a.data, "d": a.disabled})
-	return JSON.stringify({"t": rule.event_type, "e": rule.event_name, "n": rule.note, "rd": rule.disabled, "c": conds, "a": acts})
+	return JSON.stringify({"t": rule.event_type, "e": rule.event_name, "n": rule.note, "f": rule.event_filter, "rd": rule.disabled, "c": conds, "a": acts})
 
 func rebuild() -> void:
 	state._rule_sigs.clear()
@@ -151,7 +151,7 @@ func apply_drop(drop: Dictionary) -> void:
 		if to_index > from_index:
 			to_index -= 1
 		rules.insert(to_index, drag_drop.drag_resource)
-		state.mark_dirty()
+		editor._mark_dirty()
 		var wrapper = drag_drop.rule_wrappers.get(drag_drop.drag_resource)
 		if wrapper != null and is_instance_valid(wrapper):
 			if wrapper.get_parent() != null:
@@ -195,7 +195,7 @@ func apply_drop(drop: Dictionary) -> void:
 		to_index -= 1
 	target_array.insert(to_index, drag_drop.drag_resource)
 	flow_handler.sync_all()
-	state.mark_dirty()
+	editor._mark_dirty()
 	var changed_rules: Array = []
 	if drag_drop.drag_rule != null and drag_drop.drag_rule is GyroEventRule:
 		changed_rules.append(drag_drop.drag_rule)
@@ -208,14 +208,33 @@ func apply_drop(drop: Dictionary) -> void:
 	# Flow drops name the pocket action, not its rule — find the owning rule.
 	if drop_type == "flow":
 		var flow_action = drop.get("action", null)
-		for r_value in state.blueprint.rules:
-			var r := r_value as GyroEventRule
-			if r != null and r.actions.has(flow_action) and not changed_rules.has(r):
-				changed_rules.append(r)
-				break
+		var owner := _find_rule_containing_action(flow_action)
+		if owner != null and not changed_rules.has(owner):
+			changed_rules.append(owner)
 	for r in changed_rules:
 		rebuild_rule_only(r)
 	if changed_rules.is_empty():
 		editor._schedule_rebuild()
 
 #endregion
+
+## Recursively locates the rule owning [param target] at any pocket depth.
+func _find_rule_containing_action(target: Variant) -> GyroEventRule:
+	for rv in state.blueprint.rules:
+		var r := rv as GyroEventRule
+		if r != null and _list_contains_action(r.actions, target, 0):
+			return r
+	return null
+
+func _list_contains_action(arr: Array, target: Variant, depth: int) -> bool:
+	if depth > 16:
+		return false
+	for av in arr:
+		var a := av as GyroAction
+		if a == null:
+			continue
+		if a == target:
+			return true
+		if _list_contains_action(flow_handler.get_array(a), target, depth + 1):
+			return true
+	return false

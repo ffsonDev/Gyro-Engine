@@ -136,13 +136,15 @@ func _connect_signals() -> void:
 		renderer.mark_rule_name_invalid(rule, false)
 		rule.event_name = clean
 		renderer.refresh_rule_title(rule)
-		state.mark_dirty()
+		_mark_dirty()
 	)
 	renderer.event_pick_requested.connect(menus.open_event_for)
 	renderer.note_changed.connect(func(rule: GyroEventRule, text: String):
+		if not state.allow_edits:
+			return
 		undo_redo.mark_field_focus()
 		rule.note = text
-		state.mark_dirty()
+		_mark_dirty()
 	)
 	renderer.collapse_rule_requested.connect(func(rule: GyroEventRule):
 		state.rule_collapsed[rule] = not state.rule_collapsed.get(rule, false)
@@ -319,7 +321,10 @@ func _confirm_delete(t: Dictionary) -> void:
 	add_child(dialog)
 	dialog.z_index = 72
 	dialog.open(GyroLang.t("delete"), GyroLang.t("delete_block_q"), GyroLang.t("delete"), GyroLang.t("cancel"))
-	dialog.confirmed.connect(func(): actions.delete_target(t))
+	dialog.confirmed.connect(func():
+		if state.allow_edits:
+			actions.delete_target(t)
+	)
 	dialog.visibility_changed.connect(func():
 		if not dialog.visible:
 			dialog.queue_free()

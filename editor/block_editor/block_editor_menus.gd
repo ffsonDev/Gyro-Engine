@@ -340,7 +340,7 @@ func _on_asset_pick(id: int) -> void:
 		var cb: Dictionary = editor._field_callbacks.get(asset_pick_button, {}) as Dictionary
 		if cb.has("set_callback") and cb.set_callback.is_valid():
 			cb.set_callback.call(cb.key, a.id)
-		state.mark_dirty()
+		editor._mark_dirty()
 
 func _setup_timer_menu() -> void:
 	timer_menu = PopupMenu.new()
@@ -426,7 +426,7 @@ func _insert_item(item: Dictionary) -> Dictionary:
 				i += 1
 			new_rule.event_name = base + "_" + str(i)
 		state.blueprint.rules.append(new_rule)
-		state.mark_dirty()
+		editor._mark_dirty()
 		editor.rebuild.rebuild()
 		return {"kind": "rule", "resource": new_rule, "rule": new_rule, "panel": editor.drag_drop.rule_wrappers.get(new_rule, null)}
 	var rule: GyroEventRule = target_rule
@@ -441,7 +441,7 @@ func _insert_item(item: Dictionary) -> Dictionary:
 		for f in def.fields:
 			caction.data[str(f.get("key", ""))] = str(f.get("default", ""))
 		rule.actions.insert(rule.actions.size(), caction)
-		state.mark_dirty()
+		editor._mark_dirty()
 		editor.rebuild.rebuild_rule_only(rule)
 		return {"kind": "action", "resource": caction, "rule": rule, "panel": editor.renderer.get_block_panel(caction)}
 	if kind == "action":
@@ -453,7 +453,7 @@ func _insert_item(item: Dictionary) -> Dictionary:
 		rule.actions.insert(rule.actions.size(), action)
 		if action.type == "CreateObject":
 			state.last_object_name = str(action.data.get("name", ""))
-		state.mark_dirty()
+		editor._mark_dirty()
 		editor.rebuild.rebuild_rule_only(rule)
 		return {"kind": "action", "resource": action, "rule": rule, "panel": editor.renderer.get_block_panel(action)}
 	if kind == "condition":
@@ -463,7 +463,7 @@ func _insert_item(item: Dictionary) -> Dictionary:
 		for key in defaults.keys():
 			condition.data[key] = defaults[key]
 		rule.conditions.insert(rule.conditions.size(), condition)
-		state.mark_dirty()
+		editor._mark_dirty()
 		editor.rebuild.rebuild_rule_only(rule)
 		return {"kind": "condition", "resource": condition, "rule": rule, "panel": editor.renderer.get_block_panel(condition)}
 	return {}

@@ -25,6 +25,9 @@ var last_object_name: String = ""
 var object_counter: int = 0
 ## `$param.*` names available while editing a custom block body.
 var custom_param_names: Array = []
+## Edit lock: reverts (via _undo_before_edit) run with it down so their own
+## mutation handlers do not re-apply the change while it is being undone.
+var allow_edits := true
 var _merged_cache: GyroEventBlueprint
 var _merged_dirty: bool = true
 ## rule -> content signature, consumed by BlockEditorRebuild.rebuild_diff().

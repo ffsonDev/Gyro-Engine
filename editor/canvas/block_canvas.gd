@@ -374,13 +374,15 @@ func _adopt() -> void:
 
 ## Cards size to content vertically but keep the fixed width.
 func _sync_card_sizes() -> void:
-	for rule in _adopted:
-		var w := _adopted[rule] as Control
-		if not is_instance_valid(w):
+	for rule in _adopted.keys().duplicate():
+		var w = _adopted.get(rule, null)
+		if w == null or not is_instance_valid(w):
+			_adopted.erase(rule)
 			continue
-		var m := w.get_combined_minimum_size()
-		if absf(w.size.x - CARD_W) > 0.5 or absf(w.size.y - m.y) > 0.5:
-			w.size = Vector2(CARD_W, m.y)
+		var wc := w as Control
+		var m := wc.get_combined_minimum_size()
+		if absf(wc.size.x - CARD_W) > 0.5 or absf(wc.size.y - m.y) > 0.5:
+			wc.size = Vector2(CARD_W, m.y)
 	queue_redraw()
 
 func _card_rect(w: Control) -> Rect2:

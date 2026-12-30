@@ -673,18 +673,23 @@ func _on_activate(node: GyroSceneNode) -> void:
 	inspector.set_open(true)
 	viewport.set_selected(node)
 
-## FIXME: the snapshot is pushed after the viewport already wrote the new
-## position, so the first undo restores the post-move state (off-by-one).
+## The mutation already happened (drag end / inspector commit), so a snapshot
+## pushed now would record the post-edit state and make the first undo a
+## no-op. Reverting to the pre-edit state is one step, which this mirrors:
+## disable edits, undo, then re-enable.
+func _undo_before_edit() -> void:
+	state.allow_edits = false
+	undo.undo()
+	state.allow_edits = true
+
 func _on_node_moved(_node: GyroSceneNode) -> void:
-	undo.push_undo()
+	_undo_before_edit()
 	_touch()
 	inspector.sync_values()
 	viewport.queue_redraw()
 
-## FIXME: same off-by-one as [_on_node_moved]: inspector commits props before
-## emitting, so the undo step captures the edited state.
 func _on_props_changed(_node: GyroSceneNode) -> void:
-	undo.push_undo()
+	_undo_before_edit()
 	_touch()
 	viewport.refresh_scene()
 	viewport.set_selected(state.selected)

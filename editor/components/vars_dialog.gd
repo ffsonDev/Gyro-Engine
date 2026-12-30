@@ -150,16 +150,15 @@ func close() -> void:
 
 #region List
 
-## FIXME: `source` is read before the `_blueprint == null` guard below, so a
-## null blueprint would already crash on the line above.
-## FIXME: `_last_tap_var` is not reset here, so a rebuilt row can inherit a
-## stale double-tap window.
 func rebuild() -> void:
 	GyroUI.clear_children(_list_inner)
 	_row_buttons.clear()
 	_selected_var = ""
+	# Drop the double-tap window too, so a rebuilt row cannot inherit it.
+	_last_tap_var = ""
+	_last_tap_time = 0
 	_update_action_buttons()
-	var source: Dictionary = _blueprint.tables if _tables_mode else _blueprint.variables
+	var source: Dictionary = _blueprint.tables if (_blueprint != null and _tables_mode) else (_blueprint.variables if _blueprint != null else {})
 	var is_empty := _blueprint == null or source.is_empty()
 	if _empty_hint != null:
 		_empty_hint.visible = is_empty
@@ -250,8 +249,6 @@ func _on_delete_selected() -> void:
 
 #region Rename / add
 
-## FIXME: the dialog is freed only on confirm — cancelling leaves the node in
-## the tree (hidden). Add a visibility_changed cleanup like the other pickers.
 func _on_rename() -> void:
 	if _selected_var == "":
 		return
@@ -261,6 +258,11 @@ func _on_rename() -> void:
 	if parent != null:
 		parent.add_child(dialog)
 	dialog.z_index = 50
+	# Frees the dialog on cancel as well; the confirmed path frees it itself.
+	dialog.visibility_changed.connect(func():
+		if not dialog.visible:
+			dialog.queue_free()
+	)
 	dialog.open(
 		GyroLang.t("rename_variable"),
 		GyroLang.t("new_name_placeholder"),
