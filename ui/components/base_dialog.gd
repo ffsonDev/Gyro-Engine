@@ -33,9 +33,15 @@ var _closing := false
 var _registered := false
 ## "ok" after _confirm(), empty otherwise; decides confirmed vs cancelled.
 var _result := ""
+var keyboard_aware := false
+## Opt-in: poll the soft keyboard and keep the panel above it
+var _kb := 0.0
+var _kb_vs := Vector2.ZERO
 
 func _ready() -> void:
 	visible = false
+	# Polling is enabled only for keyboard-aware dialogs while they are open.
+	set_process(false)
 	# The dialog covers the whole screen and swallows input behind the panel.
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -79,9 +85,32 @@ func _apply_chrome() -> void:
 		_panel.add_theme_stylebox_override("panel", DialogStyles.panel())
 
 ## Re-run after content changes so width/placement/pivot stay correct.
+## Keyboard-aware dialogs float above the keyboard while it is up.
 func relayout() -> void:
-	if _panel != null:
-		DialogLayout.place(_panel, _base_width, _placement)
+	if _panel == null:
+		return
+	if keyboard_aware and _kb > 0.0:
+		DialogLayout.place_above_keyboard(_panel, _base_width, _kb)
+		return
+	DialogLayout.place(_panel, _base_width, _placement)
+
+## Godot exposes no keyboard signal; poll and relayout only on real changes.
+func _process(_delta: float) -> void:
+	if not keyboard_aware or not is_open():
+		return
+	var kb := DialogLayout.keyboard_height()
+	var vs := GyroUI.viewport_size
+	if absf(kb - _kb) < 0.5 and vs == _kb_vs:
+		return
+	_kb = kb
+	_kb_vs = vs
+	# Clamp scrollable content first so relayout sees the fresh minimum size.
+	_keyboard_layout_changed(kb)
+	relayout()
+
+## Override to clamp scroll areas to DialogLayout.available_height(reserve, kb).
+func _keyboard_layout_changed(_kb_height: float) -> void:
+	pass
 
 #endregion
 
@@ -96,6 +125,10 @@ func open() -> void:
 	if visible or _closing:
 		return
 	_result = ""
+	if keyboard_aware:
+		_kb = DialogLayout.keyboard_height()
+		_kb_vs = GyroUI.viewport_size
+		set_process(true)
 	_open_content()
 	relayout()
 	visible = true
@@ -108,6 +141,8 @@ func open() -> void:
 func close() -> void:
 	if _closing:
 		return
+	if keyboard_aware:
+		set_process(false)
 	if not visible:
 		_finish_close()
 		return
@@ -122,6 +157,8 @@ func _confirm() -> void:
 func _finish_close() -> void:
 	visible = false
 	_closing = false
+	if keyboard_aware:
+		set_process(false)
 	_unregister()
 	closed.emit()
 	if _result == "ok":
@@ -230,9 +267,11 @@ func _button_row() -> HBoxContainer:
 	row.add_theme_constant_override("separation", 8)
 	return row
 
-## Clamps a scroll area to the content it needs, never past the screen budget.
+## Clamps a scroll area to the content it needs, never past the screen budget
+## (keyboard strip included for keyboard-aware dialogs).
 func _fit_scroll(scroll: Control, needed: float, reserve: float) -> void:
 	if scroll != null:
-		scroll.custom_minimum_size.y = clampf(needed, 0.0, DialogLayout.available_height(reserve))
+		var kb := _kb if keyboard_aware else 0.0
+		scroll.custom_minimum_size.y = clampf(needed, 0.0, DialogLayout.available_height(reserve, kb))
 
 #endregion

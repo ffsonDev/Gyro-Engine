@@ -16,6 +16,8 @@ const TOP_PORTRAIT := 52.0
 const TOP_LANDSCAPE := 88.0
 const MARGIN := 12.0
 const MIN_WIDTH := 240.0
+## Breathing room between the panel and the soft keyboard.
+const KEYBOARD_GAP := 8.0
 
 #region Metrics
 
@@ -27,9 +29,58 @@ static func top() -> float:
 	return GyroUI.sz(int(TOP_LANDSCAPE if GyroUI.viewport_size.x > GyroUI.viewport_size.y else TOP_PORTRAIT))
 
 ## Vertical budget for scrollable content; [param reserve] accounts for the
-## dialog's own chrome (title, buttons, paddings).
-static func available_height(reserve := 0.0) -> float:
+## dialog's own chrome (title, buttons, paddings). With [param kb] > 0 the
+## keyboard strip and its gap are subtracted as well.
+static func available_height(reserve := 0.0, kb := 0.0) -> float:
+	if kb > 0.0:
+		return maxf(96.0, GyroUI.viewport_size.y - top() - KEYBOARD_GAP - kb - reserve)
 	return maxf(96.0, GyroUI.viewport_size.y - top() - MARGIN - reserve)
+
+## Soft-keyboard height in viewport units. DisplayServer reports physical
+## pixels; content_scale may shrink the viewport, so raw px would over-reserve.
+static func keyboard_height() -> float:
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		return 0.0
+	var px := float(DisplayServer.virtual_keyboard_get_height())
+	if px <= 0.0:
+		return 0.0
+	var loop := Engine.get_main_loop()
+	if not (loop is SceneTree):
+		return px
+	var win := (loop as SceneTree).root
+	var vp := win.get_visible_rect().size
+	if win.size.y <= 0 or vp.y <= 0.0:
+		return px
+	return px * (vp.y / float(win.size.y))
+
+## centre the panel in the free space above the keyboard. When the
+## content cannot fit there, fall back to TOP so subclasses can clamp their
+## scroll areas via available_height(reserve, kb).
+static func place_above_keyboard(panel: Control, base_width: float, kb: float) -> void:
+	if panel == null:
+		return
+	if kb <= 0.0:
+		place(panel, base_width, Placement.CENTER)
+		return
+	var free_h := GyroUI.viewport_size.y - kb - KEYBOARD_GAP
+	if panel.get_combined_minimum_size().y > free_h - MARGIN:
+		place(panel, base_width, Placement.TOP)
+		return
+	var w := width(base_width)
+	panel.custom_minimum_size.x = w
+	panel.anchor_left = 0.5
+	panel.anchor_right = 0.5
+	panel.anchor_top = 0.5
+	panel.anchor_bottom = 0.5
+	panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	# Centre of the free zone = screen centre shifted up by half the strip.
+	var shift := -(kb + KEYBOARD_GAP) * 0.5
+	panel.offset_left = -w * 0.5
+	panel.offset_right = w * 0.5
+	panel.offset_top = shift
+	panel.offset_bottom = shift
+	panel.pivot_offset = pivot(panel)
 
 ## Top-center pivot: scale animations grow downward instead of from the middle.
 ## Uses the larger of minimum/current width because size may still be 0 on the

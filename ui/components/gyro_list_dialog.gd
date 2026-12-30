@@ -14,10 +14,12 @@ var _title: Label
 var _search: LineEdit
 var _scroll: ScrollContainer
 var _list: VBoxContainer
-
+## Last measured content height, re-clamped when the keyboard moves.
+var _needed_h := 0.0
 
 func _build() -> void:
 	_base_width = 420.0
+	keyboard_aware = true
 	var overlay := DialogStyles.scrim()
 	add_child(overlay)
 	var panel := PanelContainer.new()
@@ -97,8 +99,11 @@ func _rebuild() -> void:
 	if count == 0:
 		var hint := _body_label(_empty_text if _empty_text != "" else GyroLang.t("palette_no_blocks"))
 		_list.add_child(hint)
-	_fit_scroll(_scroll, float(count) * GyroUI.sz(int(ROW_H)) + 8.0, 200.0)
+	_needed_h = float(count) * GyroUI.sz(int(ROW_H)) + 8.0
+	_fit_scroll(_scroll, _needed_h, 200.0)
 
+func _keyboard_layout_changed(_kb_height: float) -> void:
+	_fit_scroll(_scroll, _needed_h, 200.0)
 
 func _pick(id: String) -> void:
 	_result = "ok"

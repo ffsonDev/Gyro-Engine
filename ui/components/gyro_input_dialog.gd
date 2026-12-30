@@ -33,6 +33,8 @@ func _build() -> void:
 	_cancel = %CancelButton
 	_base_width = 400.0
 	_placement = DialogLayout.Placement.CENTER
+	# The keyboard is this dialog's main mode: keep the field above it.
+	keyboard_aware = true
 	_panel.get_child(0).add_theme_constant_override("separation", 8)
 	DialogStyles.style_title(_title)
 	DialogStyles.style_field(_edit)

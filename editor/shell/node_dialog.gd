@@ -29,8 +29,6 @@ var _recent: Array = []
 ## Section ids the user collapsed; absence means "expanded".
 var _collapsed := {}
 var _tw: Tween
-var _kb := 0.0
-var _vs := Vector2.ZERO
 ## Accumulated row heights: a ScrollContainer does not report content size,
 ## so the list height is measured while rows are built.
 var _content_h := 0.0
@@ -39,7 +37,7 @@ var _content_h := 0.0
 
 func _build() -> void:
 	_base_width = 440.0
-	set_process(false)
+	keyboard_aware = true
 	var overlay := DialogStyles.scrim()
 	add_child(overlay)
 	var panel := PanelContainer.new()
@@ -71,61 +69,28 @@ func _build() -> void:
 func _open_content() -> void:
 	_search.text = ""
 	_rebuild()
-	_kb = _keyboard_height()
-	_vs = GyroUI.viewport_size
 	_apply_layout(false)
-	set_process(true)
 	# On mobile, auto-focus would pop the keyboard before the user asks for it.
 	if not DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
 		_search.grab_focus.call_deferred()
 
 func _on_close() -> void:
-	set_process(false)
 	if _tw != null and _tw.is_valid():
 		_tw.kill()
 	if _search.has_focus():
 		_search.release_focus()
 
+func _keyboard_layout_changed(_kb_height: float) -> void:
+	_apply_layout(true)
+
 #endregion
 
 #region Keyboard-aware layout
 
-## Godot exposes no keyboard signal, so the height is polled and the layout
-## rebuilt only when it (or the viewport) actually changed.
-func _process(_delta: float) -> void:
-	if not is_open():
-		return
-	var kb := _keyboard_height()
-	var vs := GyroUI.viewport_size
-	if absf(kb - _kb) < 0.5 and vs == _vs:
-		return
-	_kb = kb
-	_vs = vs
-	_apply_layout(true)
-
-## Converts physical keyboard pixels into viewport units — the window may be
-## scaled by content_scale, so raw pixels would over-reserve space.
-func _keyboard_height() -> float:
-	if not DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
-		return 0.0
-	var px := float(DisplayServer.virtual_keyboard_get_height())
-	if px <= 0.0:
-		return 0.0
-	var win := get_window()
-	var vp := get_viewport().get_visible_rect().size
-	if win == null or win.size.y <= 0 or vp.y <= 0.0:
-		return px
-	return px * (vp.y / float(win.size.y))
-
-func _max_list_height() -> float:
-	var vs := GyroUI.viewport_size
-	if _kb > 0.0:
-		return maxf(MIN_LIST_H, vs.y - DialogLayout.top() - DialogLayout.MARGIN - _kb - CHROME_H)
-	return maxf(MIN_LIST_H, vs.y - DialogLayout.MARGIN * 2.0 - CHROME_H)
-
+## Placement lives in BaseDialog/DialogLayout; this dialog only
+## clamps its list to the shared budget. `_kb` is the base-class field.
 func _apply_layout(animate: bool) -> void:
-	_placement = DialogLayout.Placement.TOP if _kb > 0.0 else DialogLayout.Placement.CENTER
-	var target := clampf(_content_h, MIN_LIST_H, _max_list_height())
+	var target := clampf(_content_h, MIN_LIST_H, DialogLayout.available_height(CHROME_H, _kb))
 	if _tw != null and _tw.is_valid():
 		_tw.kill()
 	if animate and is_open():

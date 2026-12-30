@@ -20,6 +20,7 @@ var _query := ""
 func _build() -> void:
 	_base_width = 360.0
 	_placement = DialogLayout.Placement.CENTER
+	keyboard_aware = true
 	var overlay := DialogStyles.scrim()
 	add_child(overlay)
 	var panel := PanelContainer.new()
