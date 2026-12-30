@@ -10,6 +10,9 @@ class_name GyroViewportPanel
 extends Control
 
 signal node_selected(node: GyroSceneNode)
+## Emitted before the first position write of a gesture (drag start / anchor
+## apply), so the shell snapshots the pre-edit state.
+signal node_move_started(node: GyroSceneNode)
 signal node_moved(node: GyroSceneNode)
 signal tools_changed
 signal view_changed
@@ -171,6 +174,7 @@ func apply_anchor_to(node: GyroSceneNode, anchor: String) -> void:
 	_anchor_pop.visible = false
 	if node == null or scene == null or host == null:
 		return
+	node_move_started.emit(node)
 	var live := host.runtime._get_target_node(node.node_name)
 	var current := Vector2.ZERO
 	if live is Node2D:
@@ -503,6 +507,8 @@ func _begin_at(global_pos: Vector2) -> void:
 	selected = _drag_data
 	node_selected.emit(selected)
 	if _drag_node != null:
+		if _drag_data != null:
+			node_move_started.emit(_drag_data)
 		# Drag in parent space so nested nodes keep their relative offset.
 		var parent := _drag_node.get_parent() as CanvasItem
 		if parent != null:

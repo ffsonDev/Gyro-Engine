@@ -119,13 +119,16 @@ func _ready() -> void:
 	scene_dock.node_activated.connect(_on_activate)
 	scene_dock.node_menu_requested.connect(_open_node_menu)
 	scene_dock.node_props_changed.connect(_on_props_changed)
+	scene_dock.node_props_about_to_change.connect(func(_n: GyroSceneNode): undo.mark_field_focus())
 	scene_dock.node_reparent_requested.connect(_on_reparent_to)
 	scene_dock.root_type_requested.connect(_on_root_type)
 	viewport.node_selected.connect(_on_select)
+	viewport.node_move_started.connect(func(_n: GyroSceneNode): undo.mark_field_focus())
 	viewport.node_moved.connect(_on_node_moved)
 	# Camera moves mark the project dirty so view state gets saved.
 	viewport.view_stored.connect(_touch)
 	inspector.anchor_change_requested.connect(func(n: GyroSceneNode, a: String): viewport.apply_anchor_to(n, a))
+	inspector.props_about_to_change.connect(func(_n: GyroSceneNode): undo.mark_field_focus())
 	inspector.props_changed.connect(_on_props_changed)
 	files_dock.assets_changed.connect(func(): inspector.rebuild())
 	files_dock.structure_changed.connect(_on_files_changed)
@@ -673,23 +676,17 @@ func _on_activate(node: GyroSceneNode) -> void:
 	inspector.set_open(true)
 	viewport.set_selected(node)
 
-## The mutation already happened (drag end / inspector commit), so a snapshot
-## pushed now would record the post-edit state and make the first undo a
-## no-op. Reverting to the pre-edit state is one step, which this mirrors:
-## disable edits, undo, then re-enable.
-func _undo_before_edit() -> void:
-	state.allow_edits = false
-	undo.undo()
-	state.allow_edits = true
-
+## The pre-edit snapshot was taken by node_move_started / props_about_to_change;
+## here we only seal the step. commit_pending() drops it when nothing changed,
+## so a click without a drag costs no undo entry.
 func _on_node_moved(_node: GyroSceneNode) -> void:
-	_undo_before_edit()
+	undo.commit_pending()
 	_touch()
 	inspector.sync_values()
 	viewport.queue_redraw()
 
 func _on_props_changed(_node: GyroSceneNode) -> void:
-	_undo_before_edit()
+	undo.commit_pending()
 	_touch()
 	viewport.refresh_scene()
 	viewport.set_selected(state.selected)
@@ -751,12 +748,15 @@ func _on_delete_node(node: GyroSceneNode) -> void:
 	dialog.open()
 	dialog.confirmed.connect(func():
 		var current := state.current_scene()
-		if current != null and current.remove_node(node):
-			undo.push_undo()
-			if state.selected == node:
-				state.selected = null
-			_touch()
-			_refresh_all()
+		# No parent means the root (or a foreign node): nothing to delete.
+		if current == null or current.parent_of(node) == null:
+			return
+		undo.push_undo()
+		current.remove_node(node)
+		if state.selected == node:
+			state.selected = null
+		_touch()
+		_refresh_all()
 	)
 	dialog.visibility_changed.connect(func():
 		if not dialog.visible:
@@ -863,9 +863,11 @@ func _on_node_menu_item(id: String) -> void:
 		"rename": _on_rename_node(n)
 		"duplicate": _on_duplicate_node(n)
 		"visibility":
+			undo.push_undo()
 			n.props["visible"] = not _to_bool(n.props.get("visible", true))
 			_on_props_changed(n)
 		"lock":
+			undo.push_undo()
 			n.props["locked"] = not _to_bool(n.props.get("locked", false))
 			_on_props_changed(n)
 		"delete": _on_delete_node(n)

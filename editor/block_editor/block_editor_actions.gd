@@ -55,7 +55,7 @@ func duplicate_target(t: Dictionary) -> void:
 			rule.actions.insert(idx + 1, (resource as GyroAction).duplicate(true))
 		else:
 			var found := _locate_in_flow(rule.actions, resource)
-			if found != null:
+			if not found.is_empty():
 				(found.array as Array).insert(found.index + 1, (resource as GyroAction).duplicate(true))
 	else:
 		var ci := rule.conditions.find(resource)
@@ -66,7 +66,8 @@ func duplicate_target(t: Dictionary) -> void:
 	editor.rebuild.rebuild_rule_only(rule)
 
 ## Depth-limited search for a resource inside nested flow pockets.
-## Returns {"array", "index"} of the owning array, or null.
+## Returns {"array", "index"} of the owning array, or {} when not found —
+## callers must test is_empty(), never `!= null`.
 func _locate_in_flow(arr: Array, resource: Variant) -> Dictionary:
 	var stack: Array = [arr]
 	var guard := 0
@@ -140,7 +141,7 @@ func delete_target(t: Dictionary) -> void:
 			rule.actions.remove_at(idx)
 		else:
 			var found := _locate_in_flow(rule.actions, resource)
-			if found != null:
+			if not found.is_empty():
 				(found.array as Array).remove_at(found.index)
 	else:
 		var ci := rule.conditions.find(resource)
@@ -199,6 +200,9 @@ func rename_variable(old_name: String, new_name: String) -> void:
 	flow_handler.clear()
 	editor._mark_dirty()
 	vars_dialog.rebuild()
+	# Data changed but no rule was added/removed: force a signature diff so
+	# every affected card re-renders immediately (no project reopen needed).
+	editor.rebuild.rebuild_diff()
 
 ## Replaces the reference forms (`$var.name` and the bare name used by name
 ## fields) and recurses into flow pockets. Best-effort rewrite inside

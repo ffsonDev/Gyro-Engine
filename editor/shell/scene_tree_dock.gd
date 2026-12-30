@@ -11,6 +11,8 @@ signal node_selected(node: GyroSceneNode)
 signal node_activated(node: GyroSceneNode)
 signal node_menu_requested(node: GyroSceneNode)
 signal node_props_changed(node: GyroSceneNode)
+## Emitted before the quick-fix toggles write a prop (undo pre-snapshot).
+signal node_props_about_to_change(node: GyroSceneNode)
 signal node_reparent_requested(node: GyroSceneNode, parent: GyroSceneNode)
 ## Emitted by the empty-scene panel when the user picks a root type.
 signal root_type_requested(type: String)
@@ -272,12 +274,14 @@ func _build_row(node: GyroSceneNode, depth: int) -> void:
 	# Quick-fix toggles for hidden/locked nodes (one tap to undo the state).
 	if hidden:
 		row.add_child(_mini_toggle("res://ui/icons/eye_off.svg", func():
+			node_props_about_to_change.emit(node)
 			node.props["visible"] = true
 			node_props_changed.emit(node)
 			rebuild()
 		))
 	if locked:
 		row.add_child(_mini_toggle("res://ui/icons/lock.svg", func():
+			node_props_about_to_change.emit(node)
 			node.props["locked"] = false
 			node_props_changed.emit(node)
 			rebuild()

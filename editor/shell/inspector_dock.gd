@@ -9,6 +9,9 @@ class_name GyroInspectorDock
 extends GyroEditorDock
 
 signal props_changed(node: GyroSceneNode)
+## Emitted BEFORE a property is written, so the shell can snapshot the
+## pre-edit state (see UndoRedoManager.mark_field_focus).
+signal props_about_to_change(node: GyroSceneNode)
 signal anchor_change_requested(node: GyroSceneNode, anchor: String)
 
 var _node: GyroSceneNode
@@ -306,6 +309,7 @@ func _commit(key: String, value: Variant) -> void:
 		return
 	if _node.props.get(key, null) == value:
 		return
+	props_about_to_change.emit(_node)
 	_node.props[key] = value
 	props_changed.emit(_node)
 
