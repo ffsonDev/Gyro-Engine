@@ -79,6 +79,16 @@ func _init(dock_title: String, dock_axis := "x", with_add := false, with_search 
 		size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	else:
 		size_flags_vertical = Control.SIZE_EXPAND_FILL
+	set_menu_enabled(false)
+
+## The header "more" needs a selection. It is disabled, not hidden, so the
+## header never reflows when the selection changes.
+func set_menu_enabled(on: bool) -> void:
+	if menu_button == null or not is_instance_valid(menu_button):
+		return
+	menu_button.disabled = not on
+	menu_button.modulate = Color(1, 1, 1, 1) if on else Color(1, 1, 1, 0.28)
+	menu_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if on else Control.CURSOR_FORBIDDEN
 
 #endregion
 

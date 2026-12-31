@@ -17,6 +17,10 @@ var _placeholder := ""
 var _initial := ""
 var _ok_text := ""
 var _cancel_text := ""
+## Requests the numeric soft keyboard on mobile.
+var numeric := false
+## Masks the value (keystore passwords).
+var secret := false
 var _title: Label
 var _edit: LineEdit
 var _ok: Button
@@ -76,6 +80,8 @@ func _open_content() -> void:
 	_title.text = _title_text
 	_title.visible = true
 	_edit.placeholder_text = _placeholder
+	_edit.secret = secret
+	_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER if numeric else LineEdit.KEYBOARD_TYPE_DEFAULT
 	_edit.text = _initial
 	_ok.text = _ok_text if _ok_text != "" else GyroLang.t("ok")
 	_cancel.text = _cancel_text if _cancel_text != "" else GyroLang.t("cancel")

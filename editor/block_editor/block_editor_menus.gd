@@ -100,8 +100,7 @@ func open_prop_for(set_callback: Callable, key: String, button: Button) -> void:
 	for i in GyroBlocks.READABLE_PROPS.size():
 		var raw: String = GyroBlocks.READABLE_PROPS[i]
 		prop_menu.add_item(GyroLang.t(str(GyroBlocks.READABLE_PROP_LABELS.get(raw, raw))), i)
-	prop_menu.position = button.global_position + Vector2(0, button.size.y)
-	prop_menu.popup()
+	_popup_at(prop_menu, button)
 
 func _on_prop_pick(id: int) -> void:
 	if prop_pick_button == null or id < 0 or id >= GyroBlocks.READABLE_PROPS.size():
@@ -121,8 +120,7 @@ func open_style_for(set_callback: Callable, key: String, button: Button) -> void
 	style_menu.clear()
 	for i in STYLE_KEYS.size():
 		style_menu.add_item(GyroLang.t("field." + STYLE_KEYS[i]), i)
-	style_menu.position = button.global_position + Vector2(0, button.size.y)
-	style_menu.popup()
+	_popup_at(style_menu, button)
 
 func _on_style_pick(id: int) -> void:
 	if style_pick_button == null or id < 0 or id >= STYLE_KEYS.size():
@@ -292,8 +290,7 @@ func open_obj_for(set_callback: Callable, key: String, button: Button) -> void:
 	else:
 		for i in names.size():
 			obj_menu.add_item(str(names[i]), i)
-	obj_menu.position = button.global_position + Vector2(0, button.size.y)
-	obj_menu.popup()
+	_popup_at(obj_menu, button)
 
 func _on_obj_pick(id: int) -> void:
 	if obj_pick_button == null or id < 0:
@@ -325,8 +322,7 @@ func open_asset_for(set_callback: Callable, key: String, button: Button, kind: S
 	else:
 		for i in list.size():
 			asset_menu.add_item(str((list[i] as GyroAsset).asset_name), i)
-	asset_menu.position = button.global_position + Vector2(0, button.size.y)
-	asset_menu.popup()
+	_popup_at(asset_menu, button)
 
 ## Shows the asset name but stores its id, so renames never break references.
 func _on_asset_pick(id: int) -> void:
@@ -358,8 +354,7 @@ func open_timer_for(set_callback: Callable, key: String, button: Button) -> void
 	else:
 		for i in names.size():
 			timer_menu.add_item(str(names[i]), i)
-	timer_menu.position = button.global_position + Vector2(0, button.size.y)
-	timer_menu.popup()
+	_popup_at(timer_menu, button)
 
 func _on_timer_pick(id: int) -> void:
 	if timer_pick_button == null or id < 0:
@@ -469,3 +464,15 @@ func _insert_item(item: Dictionary) -> Dictionary:
 	return {}
 
 #endregion
+
+## PopupMenu positions are SCREEN pixels; button coords are canvas units.
+## Without the screen transform the menu lands off-screen when UI scale != 1.
+func _popup_at(menu: PopupMenu, button: Button) -> void:
+	menu.reset_size()
+	var t := button.get_screen_transform()
+	var pos := t.origin + Vector2(0, button.size.y * t.get_scale().y)
+	var win := DisplayServer.window_get_size()
+	pos.x = clampf(pos.x, 0.0, maxf(0.0, float(win.x) - 240.0))
+	pos.y = clampf(pos.y, 0.0, maxf(0.0, float(win.y) - 200.0))
+	menu.position = Vector2i(pos)
+	menu.popup()

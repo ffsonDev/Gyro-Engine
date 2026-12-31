@@ -1008,6 +1008,30 @@ func _play() -> void:
 	strip.visible = true
 	_apply_chrome(false)
 	_update_tools_visibility()
+	# The project orientation must be applied before the view is computed:
+	# on Android the rotation lands a few frames later.
+	_apply_play_orientation(state.project.settings.orientation if state.project.settings != null else "auto")
+
+## Sets the OS orientation and waits for the viewport to actually resize
+## (bounded), then re-lays out the host and re-pins anchors.
+func _apply_play_orientation(mode: String) -> void:
+	GyroUI.set_orientation(mode)
+	if OS.get_name() != "Android" and OS.get_name() != "iOS":
+		viewport.call_deferred("_apply_view")
+		return
+	var vp := get_viewport()
+	var resized := false
+	var cb := func(): resized = true
+	vp.size_changed.connect(cb)
+	var deadline := Time.get_ticks_msec() + 800
+	while not resized and Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+	if vp.size_changed.is_connected(cb):
+		vp.size_changed.disconnect(cb)
+	if not _running or viewport == null or viewport.host == null:
+		return
+	viewport.host.refresh_layout()
+	viewport.host.reapply_anchors()
 	viewport.call_deferred("_apply_view")
 
 func _stop() -> void:
@@ -1026,6 +1050,8 @@ func _stop() -> void:
 	_apply_chrome(true)
 	_set_mode(state.mode)
 	viewport.refresh_scene()
+	# The IDE itself is landscape-first; restore it after a portrait run.
+	GyroUI.set_orientation("landscape")
 	viewport.call_deferred("fit_view")
 
 func _toggle_pause() -> void:

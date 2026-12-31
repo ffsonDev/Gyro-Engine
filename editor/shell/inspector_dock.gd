@@ -214,67 +214,92 @@ func _build_field_into(parent: Control, field: Array) -> void:
 	var key := str(field[0])
 	var pick := str(field[2]) if field.size() > 2 else ""
 	var row := VBoxContainer.new()
-	row.add_theme_constant_override("separation", 2)
+	row.add_theme_constant_override("separation", 3)
 	parent.add_child(row)
 	row.add_child(DialogStyles.caption(GyroLang.t(str(field[1]))))
 	var value = _node.props.get(key, _default_for(key))
-	if pick == "bool":
-		var check := CheckBox.new()
-		check.button_pressed = _to_bool(value)
-		check.custom_minimum_size = Vector2(0, GyroUI.sz(30))
-		check.toggled.connect(func(on: bool): _commit(key, on))
-		row.add_child(check)
-		_fields[key] = check
+	var btn: Button
+	match pick:
+		"bool":
+			btn = DialogStyles.value_field("", "toggle")
+			DialogStyles.set_value_toggle(btn, _to_bool(value))
+			btn.pressed.connect(func():
+				if _node == null:
+					return
+				var on := not _to_bool(_node.props.get(key, _default_for(key)))
+				_commit(key, on)
+				DialogStyles.set_value_toggle(btn, on))
+		"color":
+			btn = DialogStyles.value_field(str(value), "swatch")
+			DialogStyles.set_value_swatch(btn, str(value))
+			btn.pressed.connect(func(): _pick_color(key, btn))
+		"align":
+			btn = DialogStyles.value_field(str(value), "chevron")
+			btn.pressed.connect(func(): _pick_list(key, btn, ["left", "center", "right"], false))
+		"stretch":
+			btn = DialogStyles.value_field(str(value), "chevron")
+			btn.pressed.connect(func(): _pick_list(key, btn, ["scale", "keep_aspect", "keep_centered"], false))
+		"shape":
+			btn = DialogStyles.value_field(str(value), "chevron")
+			btn.pressed.connect(func(): _pick_list(key, btn, ["rect", "circle"], false))
+		"anchor":
+			btn = DialogStyles.value_field(str(value), "chevron")
+			btn.pressed.connect(func(): _pick_list(key, btn, GyroNodeSchemas.ANCHORS, true))
+		"sprite", "font", "sound", "video":
+			btn = DialogStyles.value_field(_asset_label(str(value), pick), "chevron")
+			btn.pressed.connect(func(): _open_assets(key, pick, btn))
+		_:
+			var numeric := value is int or value is float
+			btn = DialogStyles.value_field(_display(value), "none")
+			btn.pressed.connect(func(): _pick_text(key, btn, numeric))
+	btn.set_meta("gyro_pick", pick)
+	row.add_child(btn)
+	_fields[key] = btn
+
+func _pick_text(key: String, btn: Button, numeric: bool) -> void:
+	if _node == null:
 		return
-	if pick == "color":
-		var cp := ColorPickerButton.new()
-		cp.custom_minimum_size = Vector2(0, GyroUI.sz(34))
-		cp.edit_alpha = false
-		cp.color = Color(str(value)) if str(value).begins_with("#") else Color.WHITE
-		cp.color_changed.connect(func(c: Color): _commit(key, "#" + c.to_html(false)))
-		row.add_child(cp)
-		_fields[key] = cp
+	var dlg := preload("res://ui/components/gyro_input_dialog.tscn").instantiate()
+	dlg.free_on_close = true
+	dlg.numeric = numeric
+	add_child(dlg)
+	dlg.confirmed_text.connect(func(t: String):
+		_commit_text(key, t)
+		DialogStyles.set_value_text(btn, _display(_node.props.get(key, _default_for(key)))))
+	dlg.open(GyroLang.t("ed.inspector"), GyroLang.t("field.value"), _display(_node.props.get(key, _default_for(key))))
+
+func _pick_color(key: String, btn: Button) -> void:
+	if _node == null:
 		return
-	if pick == "align":
-		var opt := OptionButton.new()
-		for a in ["left", "center", "right"]:
-			opt.add_item(a)
-		var idx := ["left", "center", "right"].find(str(value))
-		opt.selected = idx if idx >= 0 else 1
-		opt.custom_minimum_size = Vector2(0, GyroUI.sz(34))
-		opt.item_selected.connect(func(i: int): _commit(key, ["left", "center", "right"][i]))
-		row.add_child(opt)
-		_fields[key] = opt
+	var raw := str(_node.props.get(key, "#ffffff"))
+	var dlg := GyroColorDialog.new()
+	dlg.free_on_close = true
+	add_child(dlg)
+	dlg.color_selected.connect(func(c: Color):
+		var hex := "#" + c.to_html(false)
+		_commit(key, hex)
+		DialogStyles.set_value_text(btn, hex)
+		DialogStyles.set_value_swatch(btn, hex))
+	dlg.open(GyroLang.t("field.color"), Color(raw) if raw.begins_with("#") else Color.WHITE)
+
+func _pick_list(key: String, btn: Button, options: Array, is_anchor: bool) -> void:
+	if _node == null:
 		return
-	if pick == "anchor":
-		var opt := OptionButton.new()
-		for a in GyroNodeSchemas.ANCHORS:
-			opt.add_item(str(a))
-		var idx := GyroNodeSchemas.ANCHORS.find(str(value))
-		opt.selected = idx if idx >= 0 else 0
-		opt.custom_minimum_size = Vector2(0, GyroUI.sz(34))
-		# Anchors change layout, so they go through the viewport, not props.
-		opt.item_selected.connect(func(i: int): anchor_change_requested.emit(_node, GyroNodeSchemas.ANCHORS[i]))
-		row.add_child(opt)
-		_fields[key] = opt
-		return
-	if pick == "sprite" or pick == "font" or pick == "sound" or pick == "video":
-		var btn := DialogStyles.button()
-		btn.text = _asset_label(str(value), pick)
-		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.custom_minimum_size = Vector2(0, GyroUI.sz(34))
-		btn.pressed.connect(func(): _open_assets(key, pick, btn))
-		row.add_child(btn)
-		_fields[key] = btn
-		return
-	var edit := DialogStyles.field()
-	edit.text = _display(value)
-	edit.custom_minimum_size = Vector2(0, GyroUI.sz(34))
-	edit.add_theme_font_size_override("font_size", GyroUI.fs(14))
-	edit.text_submitted.connect(func(t: String): _commit_text(key, t))
-	edit.focus_exited.connect(func(): _commit_text(key, edit.text))
-	row.add_child(edit)
-	_fields[key] = edit
+	var items: Array = []
+	for o in options:
+		items.append({"id": str(o), "label": str(o)})
+	var dlg := GyroListDialog.new()
+	dlg.free_on_close = true
+	add_child(dlg)
+	dlg.item_selected.connect(func(id: String):
+		if is_anchor:
+			# Anchors move the node, so they go through the viewport.
+			anchor_change_requested.emit(_node, id)
+		else:
+			_commit(key, id)
+		DialogStyles.set_value_text(btn, id))
+	dlg.open(GyroLang.t("field." + key) if not is_anchor else GyroLang.t("field.anchor"), items, options.size() > 6)
+
 
 ## Pushes current prop values back into the controls without touching the
 ## focused field (so typing is never interrupted by a refresh).
@@ -282,15 +307,21 @@ func sync_values() -> void:
 	if _node == null:
 		return
 	for key in _fields:
-		var control = _fields[key]
-		if not is_instance_valid(control):
+		var btn := _fields[key] as Button
+		if btn == null or not is_instance_valid(btn):
 			continue
+		var pick := str(btn.get_meta("gyro_pick", ""))
 		var value = _node.props.get(key, _default_for(str(key)))
-		if control is LineEdit:
-			if not (control as LineEdit).has_focus():
-				(control as LineEdit).text = _display(value)
-		elif control is CheckBox:
-			(control as CheckBox).set_pressed_no_signal(_to_bool(value))
+		match pick:
+			"bool":
+				DialogStyles.set_value_toggle(btn, _to_bool(value))
+			"color":
+				DialogStyles.set_value_text(btn, str(value))
+				DialogStyles.set_value_swatch(btn, str(value))
+			"sprite", "font", "sound", "video":
+				DialogStyles.set_value_text(btn, _asset_label(str(value), pick))
+			_:
+				DialogStyles.set_value_text(btn, _display(value))
 
 ## Text fields accept numbers/booleans implicitly via this coercion.
 func _commit_text(key: String, raw: String) -> void:
@@ -334,7 +365,7 @@ func _on_asset_pick(id: int) -> void:
 	var asset := list[id] as GyroAsset
 	var btn = _asset_menu.get_meta("btn")
 	if is_instance_valid(btn):
-		(btn as Button).text = asset.asset_name
+		DialogStyles.set_value_text(btn as Button, asset.asset_name)
 	_commit(_asset_key, asset.id)
 
 func _assets(kind: String) -> Array:

@@ -18,10 +18,27 @@ const LAYER := 200
 
 ## Entries: {"c": Control, "close": Callable}, innermost last.
 static var _stack: Array = []
+## Static signals do not exist in GDScript, so watchers are plain callables.
+static var _watchers: Array[Callable] = []
+
+static func watch(cb: Callable) -> void:
+	if cb.is_valid() and not _watchers.has(cb):
+		_watchers.append(cb)
+
+static func unwatch(cb: Callable) -> void:
+	_watchers.erase(cb)
+
+static func _notify() -> void:
+	for cb in _watchers.duplicate():
+		if cb.is_valid():
+			cb.call()
+		else:
+			_watchers.erase(cb)
 
 #region Stack queries
 
 static func is_open() -> bool:
+	_prune()
 	return not _stack.is_empty()
 
 static func top() -> Control:
@@ -105,7 +122,8 @@ static func confirm(title: String, body: String, on_ok: Callable, ok_text := "",
 	return d
 
 static func prompt(title: String, initial := "", placeholder := "", on_ok := Callable(), parent: Node = null) -> GyroInputDialog:
-	var d := GyroInputDialog.new()
+	# The input dialog binds %Overlay/%Panel from its scene; .new() has none.
+	var d := preload("res://ui/components/gyro_input_dialog.tscn").instantiate()
 	d.setup(title, placeholder, initial)
 	d.free_on_close = true
 	if on_ok.is_valid():
@@ -135,6 +153,7 @@ static func unregister_popup(control: Control) -> void:
 static func _register(c: Control, closer: Callable) -> void:
 	_unregister(c)
 	_stack.append({"c": c, "close": closer})
+	_notify()
 
 ## Also drops dead entries, and is the single place where free_on_close is
 ## honored — one-shot dialogs are freed here, not by BaseDialog.
@@ -146,6 +165,7 @@ static func _unregister(c: Control) -> void:
 			_stack.remove_at(i)
 	if c != null and is_instance_valid(c) and c is BaseDialog and (c as BaseDialog).free_on_close:
 		c.queue_free()
+	_notify()
 
 static func _root() -> Node:
 	var loop := Engine.get_main_loop()
@@ -153,10 +173,12 @@ static func _root() -> Node:
 		return (loop as SceneTree).root
 	return null
 
+## Hidden entries are dropped too: a lingering invisible dialog would keep the
+## canvas input gate and every touch scroller permanently disabled.
 static func _prune() -> void:
 	for i in range(_stack.size() - 1, -1, -1):
 		var c := (_stack[i] as Dictionary).get("c") as Control
-		if c == null or not is_instance_valid(c):
+		if c == null or not is_instance_valid(c) or not c.is_visible_in_tree():
 			_stack.remove_at(i)
 
 #endregion

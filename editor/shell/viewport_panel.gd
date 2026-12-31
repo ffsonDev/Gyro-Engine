@@ -506,6 +506,8 @@ func _begin_at(global_pos: Vector2) -> void:
 	_moved = false
 	selected = _drag_data
 	node_selected.emit(selected)
+	if _drag_data != null:
+		node_move_started.emit(_drag_data)
 	if _drag_node != null:
 		if _drag_data != null:
 			node_move_started.emit(_drag_data)

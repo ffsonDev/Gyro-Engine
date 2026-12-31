@@ -412,7 +412,8 @@ static func block_field(text: String, adornment := "none", block_color := Color(
 	b.add_theme_stylebox_override("pressed", p)
 	b.add_theme_stylebox_override("focus", n)
 	b.add_theme_stylebox_override("disabled", n)
-	var reserve := 0.0 if adornment == "none" else 28.0
+	# "expr" no longer reserves space: the value gets the full width.
+	var reserve := 28.0 if adornment in ["chevron", "swatch"] else 0.0
 	var label := Label.new()
 	label.text = text
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -452,19 +453,6 @@ static func block_field(text: String, adornment := "none", block_color := Color(
 			sw.offset_bottom = 8
 			b.add_child(sw)
 			b.set_meta("gyro_swatch", sw)
-		"expr":
-			var fx := Label.new()
-			fx.text = "fx"
-			fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			fx.add_theme_font_size_override("font_size", GyroUI.fs(11))
-			fx.add_theme_color_override("font_color", Color(1, 1, 1, 0.55))
-			fx.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
-			fx.offset_left = -22
-			fx.offset_right = -8
-			fx.offset_top = -8
-			fx.offset_bottom = 8
-			fx.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-			b.add_child(fx)
 	return b
 
 ## Live colour preview: mutates the swatch's own stylebox in place.
@@ -480,6 +468,136 @@ static func set_block_swatch(b: Button, raw: String) -> void:
 		return
 	var hex := raw.strip_edges()
 	sb.bg_color = Color(hex) if hex.begins_with("#") else Color(1, 1, 1, 0.25)
+
+#endregion
+
+#region Value fields (inspector / settings forms)
+
+## Every editable property is a button that opens a dialog. Adornments:
+## "chevron" (list), "swatch" (colour), "toggle" (bool, toggles in place).
+## An empty value renders the localized "pick" placeholder in muted colour so
+## a field is never a blank rectangle.
+static func value_field(text: String, adornment := "none") -> Button:
+	var b := Button.new()
+	b.focus_mode = Control.FOCUS_NONE
+	b.mouse_filter = Control.MOUSE_FILTER_STOP
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b.custom_minimum_size = Vector2(0, GyroUI.sz(40))
+	b.clip_contents = true
+	var n := StyleBoxFlat.new()
+	# Same resting fill as DialogStyles.field() — the inspector filter input.
+	n.bg_color = DesignTokens.COLOR_SURFACE
+	n.set_corner_radius_all(10)
+	n.set_border_width_all(1)
+	n.border_color = DesignTokens.COLOR_BORDER
+	var h := n.duplicate() as StyleBoxFlat
+	h.border_color = DesignTokens.COLOR_TEXT_MUTED
+	var p := n.duplicate() as StyleBoxFlat
+	p.bg_color = DesignTokens.COLOR_SURFACE_1
+	p.border_color = DesignTokens.COLOR_TEXT_SECONDARY
+	b.add_theme_stylebox_override("normal", n)
+	b.add_theme_stylebox_override("hover", h)
+	b.add_theme_stylebox_override("pressed", p)
+	b.add_theme_stylebox_override("disabled", n)
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	var reserve := 0.0
+	match adornment:
+		"chevron": reserve = 26.0
+		"swatch": reserve = 32.0
+		"toggle": reserve = 22.0
+	var label := Label.new()
+	label.name = "ValueLabel"
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.clip_text = true
+	label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.add_theme_font_size_override("font_size", GyroUI.fs(15))
+	label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	label.offset_left = 11
+	label.offset_right = -(11 + reserve)
+	b.add_child(label)
+	# Meta first: survives any node-name mangling done by add_child.
+	b.set_meta("gyro_value_label", label)
+	match adornment:
+		"chevron":
+			var chev := _icon_rect("res://ui/icons/chevron_down.svg", 13, DesignTokens.COLOR_TEXT_MUTED)
+			chev.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+			chev.offset_left = -22
+			chev.offset_right = -9
+			chev.offset_top = -6.5
+			chev.offset_bottom = 6.5
+			b.add_child(chev)
+		"swatch":
+			var sw := PanelContainer.new()
+			sw.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var sb := StyleBoxFlat.new()
+			sb.bg_color = Color.WHITE
+			sb.set_corner_radius_all(4)
+			sb.set_border_width_all(1)
+			sb.border_color = DesignTokens.COLOR_BORDER
+			sw.add_theme_stylebox_override("panel", sb)
+			sw.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+			sw.offset_left = -29
+			sw.offset_right = -11
+			sw.offset_top = -9
+			sw.offset_bottom = 9
+			b.add_child(sw)
+			b.set_meta("gyro_swatch", sw)
+		"toggle":
+			var dot := PanelContainer.new()
+			dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var db := StyleBoxFlat.new()
+			db.bg_color = DesignTokens.COLOR_TEXT_MUTED
+			db.set_corner_radius_all(999)
+			dot.add_theme_stylebox_override("panel", db)
+			dot.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+			dot.offset_left = -23
+			dot.offset_right = -11
+			dot.offset_top = -6
+			dot.offset_bottom = 6
+			b.add_child(dot)
+			b.set_meta("gyro_toggle", dot)
+	set_value_text(b, text)
+	return b
+
+## Resolves the value label by meta, then by name, then by first Label child.
+static func _value_label(b: Button) -> Label:
+	if b == null or not is_instance_valid(b):
+		return null
+	if b.has_meta("gyro_value_label"):
+		var m := b.get_meta("gyro_value_label") as Label
+		if m != null and is_instance_valid(m):
+			return m
+	var by_name := b.get_node_or_null("ValueLabel") as Label
+	if by_name != null:
+		return by_name
+	for c in b.get_children():
+		if c is Label:
+			return c as Label
+	return null
+
+static func set_value_text(b: Button, text: String) -> void:
+	var l := _value_label(b)
+	if l == null:
+		return
+	var empty := text.strip_edges() == ""
+	l.text = GyroLang.t("pick") if empty else text
+	l.add_theme_color_override("font_color",
+		DesignTokens.COLOR_TEXT_MUTED if empty else DesignTokens.COLOR_TEXT_PRIMARY)
+
+static func set_value_swatch(b: Button, raw: String) -> void:
+	set_block_swatch(b, raw)
+
+static func set_value_toggle(b: Button, on: bool) -> void:
+	set_value_text(b, GyroLang.t("value_on") if on else GyroLang.t("value_off"))
+	if b == null or not b.has_meta("gyro_toggle"):
+		return
+	var dot := b.get_meta("gyro_toggle") as PanelContainer
+	if dot == null or not is_instance_valid(dot):
+		return
+	var sb := dot.get_theme_stylebox("panel") as StyleBoxFlat
+	if sb != null:
+		sb.bg_color = DesignTokens.COLOR_TEXT_PRIMARY if on else DesignTokens.COLOR_TEXT_MUTED
 
 #endregion
 

@@ -159,6 +159,7 @@ func rebuild() -> void:
 	GyroUI.clear_children(_list)
 	_drop_rows.clear()
 	_indicator.visible = false
+	set_menu_enabled(not selected_item.is_empty() and str(selected_item.type) != "root")
 	if project == null:
 		return
 	var q := _query.strip_edges().to_lower()
@@ -364,6 +365,7 @@ func _render_row(item: Dictionary, depth: int, subtitle := "") -> void:
 		if e is InputEventMouseButton and (e as InputEventMouseButton).pressed and (e as InputEventMouseButton).button_index == MOUSE_BUTTON_RIGHT:
 			selected_key = str(item.key)
 			selected_item = item
+			set_menu_enabled(true)
 			item_selected.emit(item)
 			_open_selected_menu()
 	)

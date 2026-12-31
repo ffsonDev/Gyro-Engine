@@ -85,14 +85,20 @@ func _apply_chrome() -> void:
 		_panel.add_theme_stylebox_override("panel", DialogStyles.panel())
 
 ## Re-run after content changes so width/placement/pivot stay correct.
-## Keyboard-aware dialogs float above the keyboard while it is up.
+## The panel is clamped to the host rect: a dialog may live inside a panel
+## narrower than the window, and an over-wide panel would be clipped away.
 func relayout() -> void:
 	if _panel == null:
 		return
+	var host := get_parent() as Control
+	var host_w := GyroUI.viewport_size.x
+	if host != null and host.size.x > 1.0:
+		host_w = host.size.x
+	var max_w := maxf(DialogLayout.MIN_WIDTH, host_w - DialogLayout.MARGIN * 2.0)
 	if keyboard_aware and _kb > 0.0:
-		DialogLayout.place_above_keyboard(_panel, _base_width, _kb)
+		DialogLayout.place_above_keyboard(_panel, _base_width, _kb, max_w)
 		return
-	DialogLayout.place(_panel, _base_width, _placement)
+	DialogLayout.place(_panel, _base_width, _placement, max_w)
 
 ## Godot exposes no keyboard signal; poll and relayout only on real changes.
 func _process(_delta: float) -> void:
@@ -136,15 +142,10 @@ func open() -> void:
 	_animate_in()
 	opened.emit()
 
-## FIXME: closing an already-closed dialog still runs _finish_close(), which
-## re-emits closed + confirmed/cancelled (`_result` is only reset in open()).
+## Closing a hidden dialog is a no-op: callers may close twice (picker +
+## receiver) and must not re-emit closed/confirmed/cancelled.
 func close() -> void:
-	if _closing:
-		return
-	if keyboard_aware:
-		set_process(false)
-	if not visible:
-		_finish_close()
+	if _closing or not visible:
 		return
 	_closing = true
 	_on_close()

@@ -9,8 +9,10 @@ var project: GyroProject
 var pack: GyroCustomPack
 var block: GyroCustomBlock
 var save_path := ""
-var name_edit: LineEdit
-var color_pick: ColorPickerButton
+var name_btn: Button
+var color_btn: Button
+var _block_name := ""
+var _block_color := Color(0.55, 0.40, 0.60)
 var fields_vbox: VBoxContainer
 var logic_btn: Button
 var export_btn: Button
@@ -49,12 +51,33 @@ func _ready() -> void:
 	gear_btn = GyroUI.icon_button("res://ui/icons/gear.svg", GyroUI.fs(28))
 	gear_btn.pressed.connect(_open_gear)
 	header.add_child(gear_btn)
-	name_edit = LineEdit.new()
-	name_edit.placeholder_text = GyroLang.t("custom_block_name")
-	root.add_child(name_edit)
-	color_pick = ColorPickerButton.new()
-	color_pick.custom_minimum_size = Vector2(0, GyroUI.sz(48))
-	root.add_child(color_pick)
+	root.add_child(DialogStyles.caption(GyroLang.t("custom_block_name")))
+	name_btn = DialogStyles.value_field("", "none")
+	name_btn.pressed.connect(func():
+		var dlg := preload("res://ui/components/gyro_input_dialog.tscn").instantiate()
+		dlg.free_on_close = true
+		add_child(dlg)
+		dlg.confirmed_text.connect(func(t: String):
+			var clean := GyroUI.sanitize_name(t)
+			if GyroUI.is_bad_name(clean):
+				GyroUI.alert(self, GyroLang.t("error"), GyroLang.t("enter_correct_name"))
+				return
+			_block_name = clean
+			DialogStyles.set_value_text(name_btn, clean))
+		dlg.open(GyroLang.t("custom_block_name"), GyroLang.t("name_placeholder"), _block_name))
+	root.add_child(name_btn)
+	root.add_child(DialogStyles.caption(GyroLang.t("field.color")))
+	color_btn = DialogStyles.value_field("", "swatch")
+	color_btn.pressed.connect(func():
+		var dlg := GyroColorDialog.new()
+		dlg.free_on_close = true
+		add_child(dlg)
+		dlg.color_selected.connect(func(c: Color):
+			_block_color = c
+			DialogStyles.set_value_text(color_btn, "#" + c.to_html(false))
+			DialogStyles.set_value_swatch(color_btn, "#" + c.to_html(false)))
+		dlg.open(GyroLang.t("field.color"), _block_color))
+	root.add_child(color_btn)
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -180,8 +203,11 @@ func setup(proj: GyroProject, pk: GyroCustomPack, b: GyroCustomBlock, path: Stri
 func _fill() -> void:
 	if block == null:
 		return
-	name_edit.text = block.block_name
-	color_pick.color = block.color
+	_block_name = block.block_name
+	_block_color = block.color
+	DialogStyles.set_value_text(name_btn, _block_name)
+	DialogStyles.set_value_text(color_btn, "#" + _block_color.to_html(false))
+	DialogStyles.set_value_swatch(color_btn, "#" + _block_color.to_html(false))
 	GyroUI.clear_children(fields_vbox)
 	_rows.clear()
 	for f in block.fields:
@@ -189,64 +215,103 @@ func _fill() -> void:
 	if logic_btn != null:
 		logic_btn.text = GyroLang.t("custom_logic")
 
+## One field = a card with four dialog-backed values (key/label/type/default).
+## Row state lives in a Dictionary, so _commit never reads widgets.
 func _add_row(f: Dictionary) -> void:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 6)
-	fields_vbox.add_child(row)
-	var key_edit := LineEdit.new()
-	key_edit.text = str(f.get("key", ""))
-	key_edit.placeholder_text = "key"
-	key_edit.custom_minimum_size = Vector2(GyroUI.sz(90), 0)
-	row.add_child(key_edit)
-	var label_edit := LineEdit.new()
-	label_edit.text = str(f.get("label", ""))
-	label_edit.placeholder_text = GyroLang.t("custom_field_label")
-	label_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(label_edit)
-	var type_opt := OptionButton.new()
-	for i in 9:
-		type_opt.add_item(GyroLang.t("f_type_" + str(i)), i)
-	var pick := str(f.get("pick", ""))
-	type_opt.selected = TYPE_PICKS.find(pick) if TYPE_PICKS.has(pick) else 0
-	row.add_child(type_opt)
-	var def_edit := LineEdit.new()
-	def_edit.text = str(f.get("default", ""))
-	def_edit.placeholder_text = GyroLang.t("custom_field_default")
-	def_edit.custom_minimum_size = Vector2(GyroUI.sz(70), 0)
-	row.add_child(def_edit)
-	var del := GyroUI.icon_button("res://ui/icons/close.svg", GyroUI.fs(16))
+	var data := {
+		"key": str(f.get("key", "")),
+		"label": str(f.get("label", "")),
+		"pick": str(f.get("pick", "")),
+		"default": str(f.get("default", "")),
+	}
+	_rows.append(data)
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", DialogStyles.menu_panel())
+	fields_vbox.add_child(panel)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	panel.add_child(v)
+	var head := HBoxContainer.new()
+	v.add_child(head)
+	var cap := DialogStyles.caption(GyroLang.t("custom_add_field"))
+	cap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(cap)
+	var del := GyroUI.icon_button("res://ui/icons/close.svg", GyroUI.fs(15), 6)
 	del.pressed.connect(func():
-		row.queue_free()
-		_rows.erase(row)
-	)
-	row.add_child(del)
-	_rows.append(row)
+		_rows.erase(data)
+		panel.queue_free())
+	head.add_child(del)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 8)
+	grid.add_theme_constant_override("v_separation", 6)
+	v.add_child(grid)
+	_text_cell(grid, "custom_field_key", data, "key")
+	_text_cell(grid, "custom_field_label", data, "label")
+	_type_cell(grid, data)
+	_text_cell(grid, "custom_field_default", data, "default")
+
+func _text_cell(grid: GridContainer, label_key: String, data: Dictionary, field: String) -> void:
+	var cell := VBoxContainer.new()
+	cell.add_theme_constant_override("separation", 3)
+	cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_child(cell)
+	cell.add_child(DialogStyles.caption(GyroLang.t(label_key)))
+	var btn := DialogStyles.value_field(str(data[field]), "none")
+	btn.pressed.connect(func():
+		var dlg := preload("res://ui/components/gyro_input_dialog.tscn").instantiate()
+		dlg.free_on_close = true
+		add_child(dlg)
+		dlg.confirmed_text.connect(func(t: String):
+			data[field] = t
+			DialogStyles.set_value_text(btn, t))
+		dlg.open(GyroLang.t(label_key), GyroLang.t("name_placeholder"), str(data[field])))
+	cell.add_child(btn)
+
+func _type_cell(grid: GridContainer, data: Dictionary) -> void:
+	var cell := VBoxContainer.new()
+	cell.add_theme_constant_override("separation", 3)
+	cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_child(cell)
+	cell.add_child(DialogStyles.caption(GyroLang.t("field.type")))
+	var btn := DialogStyles.value_field(_type_label(str(data["pick"])), "chevron")
+	btn.pressed.connect(func():
+		var items: Array = []
+		for i in TYPE_PICKS.size():
+			items.append({"id": str(i), "label": GyroLang.t("f_type_" + str(i))})
+		var dlg := GyroListDialog.new()
+		dlg.free_on_close = true
+		add_child(dlg)
+		dlg.item_selected.connect(func(id: String):
+			var idx := clampi(int(id), 0, TYPE_PICKS.size() - 1)
+			data["pick"] = TYPE_PICKS[idx]
+			DialogStyles.set_value_text(btn, GyroLang.t("f_type_" + str(idx))))
+		dlg.open(GyroLang.t("field.type"), items, false))
+	cell.add_child(btn)
+
+func _type_label(pick: String) -> String:
+	var idx := TYPE_PICKS.find(pick)
+	return GyroLang.t("f_type_" + str(idx if idx >= 0 else 0))
 
 func _commit() -> void:
 	if block == null:
 		return
-	var clean_name := GyroUI.sanitize_name(name_edit.text)
+	var clean_name := GyroUI.sanitize_name(_block_name)
 	block.block_name = clean_name if not GyroUI.is_bad_name(clean_name) else "Block"
-	block.color = color_pick.color
+	block.color = _block_color
 	var new_fields: Array = []
 	var seen: Array = []
-	for row in _rows.duplicate():
-		if not is_instance_valid(row):
-			continue
-		var key_edit: LineEdit = row.get_child(0)
-		var label_edit: LineEdit = row.get_child(1)
-		var type_opt: OptionButton = row.get_child(2)
-		var def_edit: LineEdit = row.get_child(3)
-		var key := GyroUI.sanitize_name(key_edit.text).to_lower().replace(" ", "_")
+	for r in _rows:
+		var key := GyroUI.sanitize_name(str(r["key"])).to_lower().replace(" ", "_")
 		if key == "" or seen.has(key):
 			continue
 		seen.append(key)
-		var label := label_edit.text
+		var label := str(r["label"])
 		new_fields.append({
 			"key": key,
 			"label": label if label != "" else key,
-			"pick": TYPE_PICKS[type_opt.selected],
-			"default": def_edit.text,
+			"pick": str(r["pick"]),
+			"default": str(r["default"]),
 		})
 	block.fields = new_fields
 	_save()

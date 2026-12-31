@@ -31,10 +31,6 @@ const TREE := [
 	{"id": "audio", "title": "settings.audio"},
 ]
 
-const PRESETS := [
-	[480, 720], [720, 1280], [1080, 1920], [800, 600], [1280, 720], [1920, 1080], [1024, 768],
-]
-
 const HINTS := {
 	"display.window": "settings.window_hint",
 	"display.stretch": "settings.stretch_hint",
@@ -67,6 +63,7 @@ func _ready() -> void:
 	)
 	DialogStyles.apply_surface(%NavPanel)
 	DialogStyles.apply_surface(%ContentPanel)
+	%ContentVBox.add_theme_constant_override("separation", 8)
 	var nav_ts := GyroTouchScroll.new()
 	add_child(nav_ts)
 	nav_ts.setup(%NavScroll)
@@ -278,7 +275,6 @@ func _fields_for(id: String) -> Array:
 				{"key": "design_width", "label": "settings.design_width", "type": "int", "min": 64, "max": 8192},
 				{"key": "design_height", "label": "settings.design_height", "type": "int", "min": 64, "max": 8192},
 				{"key": "_swap", "label": "settings.swap", "type": "swap"},
-				{"key": "_presets", "label": "settings.presets", "type": "presets"},
 				{"key": "orientation", "label": "orientation", "type": "option", "options": GyroProjectSettings.ORIENTATIONS, "labels": "orient"},
 			]
 		"display.stretch":
@@ -304,118 +300,116 @@ func _fields_for(id: String) -> Array:
 	return []
 
 
+## Every setting is a caption + value button opening a dialog. Bool toggles
+## in place; the resolution swap is a direct action.
 func _build_field(d: Dictionary) -> void:
 	var key := str(d.key)
 	var type := str(d.type)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 4)
+	box.add_theme_constant_override("separation", 3)
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	%ContentVBox.add_child(box)
 	box.add_child(DialogStyles.caption(GyroLang.t(str(d.label))))
 	match type:
-		"text", "secret":
-			var edit := DialogStyles.field()
-			edit.text = str(_val(key))
-			edit.secret = type == "secret"
-			edit.text_changed.connect(func(t: String):
-				_write(key, t)
-				if str(d.get("validate", "")) == "package":
-					edit.modulate = Color.WHITE if _is_valid_package(t) else Color(1.0, 0.6, 0.6)
-			)
-			if str(d.get("validate", "")) == "package":
-				edit.modulate = Color.WHITE if _is_valid_package(edit.text) else Color(1.0, 0.6, 0.6)
-			box.add_child(edit)
-		"int", "float":
-			var spin := SpinBox.new()
-			spin.min_value = _num(d.get("min", 0))
-			spin.max_value = _num(d.get("max", 100000), 100000.0)
-			spin.step = _num(d.get("step", 1.0 if type == "int" else 0.01), 1.0)
-			spin.rounded = type == "int"
-			spin.value = _num(_val(key))
-			spin.custom_minimum_size = Vector2(0, GyroUI.sz(40))
-			spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			DialogStyles.style_field(spin.get_line_edit())
-			spin.value_changed.connect(func(v: float):
-				_write(key, int(v) if type == "int" else v)
-			)
-			box.add_child(spin)
-		"bool":
-			var check := CheckBox.new()
-			check.button_pressed = bool(_val(key))
-			check.custom_minimum_size = Vector2(0, GyroUI.sz(38))
-			check.toggled.connect(func(on: bool): _write(key, on))
-			box.add_child(check)
-		"color":
-			var cp := ColorPickerButton.new()
-			cp.custom_minimum_size = Vector2(0, GyroUI.sz(40))
-			cp.edit_alpha = false
-			var raw := str(_val(key))
-			cp.color = Color(raw) if raw.begins_with("#") else Color.BLACK
-			cp.color_changed.connect(func(c: Color): _write(key, "#" + c.to_html(false)))
-			box.add_child(cp)
-		"option":
-			var opt := OptionButton.new()
-			var options: Array = d.get("options", [])
-			for i in options.size():
-				opt.add_item(_option_label(str(d.get("labels", "")), options[i]), i)
-			var current = _val(key)
-			var idx := options.find(current)
-			if idx < 0 and (current is int or current is float):
-				idx = options.find(_int(current))
-			opt.selected = maxi(0, idx)
-			opt.custom_minimum_size = Vector2(0, GyroUI.sz(40))
-			opt.item_selected.connect(func(i: int):
-				_write(key, options[i])
-				if key == "orientation":
-					project.settings.orient_design()
-					_save()
-					settings_changed.emit()
-					_build_page()
-			)
-			box.add_child(opt)
 		"swap":
-			var swap := _btn("⇄  " + str(int(_num(_val("design_width")))) + " × " + str(int(_num(_val("design_height")))))
-			swap.custom_minimum_size.y = GyroUI.sz(40)
+			var swap := DialogStyles.value_field("%d × %d" % [int(_num(_val("design_width"))), int(_num(_val("design_height")))], "none")
 			swap.pressed.connect(func():
 				project.settings.swap_design()
 				_save()
 				settings_changed.emit()
-				_build_page()
-			)
+				_build_page())
 			box.add_child(swap)
-		"presets":
-			var grid := GridContainer.new()
-			grid.columns = 3 if not _narrow else 2
-			grid.add_theme_constant_override("h_separation", 6)
-			grid.add_theme_constant_override("v_separation", 6)
-			for p in PRESETS:
-				var w := int(p[0])
-				var h := int(p[1])
-				if project.settings.is_landscape() and w < h:
-					var t := w
-					w = h
-					h = t
-				elif not project.settings.is_landscape() and w > h:
-					var t2 := w
-					w = h
-					h = t2
-				var btn := _btn("%d × %d" % [w, h])
-				btn.custom_minimum_size.y = GyroUI.sz(38)
-				btn.pressed.connect(func():
-					project.settings.design_width = w
-					project.settings.design_height = h
-					_save()
-					settings_changed.emit()
-					_build_page()
-				)
-				grid.add_child(btn)
-			box.add_child(grid)
-	%ContentVBox.add_child(_spacer(4))
+		"bool":
+			var t := DialogStyles.value_field("", "toggle")
+			DialogStyles.set_value_toggle(t, bool(_val(key)))
+			t.pressed.connect(func():
+				var on := not bool(_val(key))
+				_write(key, on)
+				DialogStyles.set_value_toggle(t, on))
+			box.add_child(t)
+		"color":
+			var c := DialogStyles.value_field(str(_val(key)), "swatch")
+			DialogStyles.set_value_swatch(c, str(_val(key)))
+			c.pressed.connect(func(): _open_color(key, c))
+			box.add_child(c)
+		"option":
+			var o := DialogStyles.value_field(_option_label(str(d.get("labels", "")), _val(key)), "chevron")
+			o.pressed.connect(func(): _open_option(key, d, o))
+			box.add_child(o)
+		_:
+			var numeric := type == "int" or type == "float"
+			var v := DialogStyles.value_field(_display_value(_val(key), type), "none")
+			v.pressed.connect(func(): _open_text(key, d, v, numeric))
+			box.add_child(v)
+	%ContentVBox.add_child(_spacer(2))
 
+func _open_text(key: String, d: Dictionary, btn: Button, numeric: bool) -> void:
+	var dlg := preload("res://ui/components/gyro_input_dialog.tscn").instantiate()
+	dlg.free_on_close = true
+	dlg.numeric = numeric
+	dlg.secret = str(d.type) == "secret"
+	add_child(dlg)
+	dlg.confirmed_text.connect(func(t: String):
+		var value: Variant = t
+		if str(d.type) == "int":
+			value = clampi(int(t.to_float()), int(_num(d.get("min", -1000000), -1000000.0)), int(_num(d.get("max", 1000000), 1000000.0)))
+		elif str(d.type) == "float":
+			value = clampf(t.to_float(), _num(d.get("min", -1000000), -1000000.0), _num(d.get("max", 1000000), 1000000.0))
+		elif str(d.get("validate", "")) == "package" and not _is_valid_package(t):
+			GyroUI.alert(self, GyroLang.t("error"), GyroLang.t("build_err_pkg_invalid"))
+			return
+		_write(key, value)
+		DialogStyles.set_value_text(btn, _display_value(value, str(d.type))))
+	dlg.open(GyroLang.t(str(d.label)), GyroLang.t("name_placeholder"), _display_value(_val(key), str(d.type)))
 
+func _open_color(key: String, btn: Button) -> void:
+	var raw := str(_val(key))
+	var dlg := GyroColorDialog.new()
+	dlg.free_on_close = true
+	add_child(dlg)
+	dlg.color_selected.connect(func(c: Color):
+		var hex := "#" + c.to_html(false)
+		_write(key, hex)
+		DialogStyles.set_value_text(btn, hex)
+		DialogStyles.set_value_swatch(btn, hex))
+	dlg.open(GyroLang.t("settings.clear_color"), Color(raw) if raw.begins_with("#") else Color.BLACK)
+
+func _open_option(key: String, d: Dictionary, btn: Button) -> void:
+	var options: Array = d.get("options", [])
+	var items: Array = []
+	for i in options.size():
+		items.append({"id": str(i), "label": _option_label(str(d.get("labels", "")), options[i])})
+	var dlg := GyroListDialog.new()
+	dlg.free_on_close = true
+	add_child(dlg)
+	dlg.item_selected.connect(func(id: String):
+		var idx := int(id)
+		if idx < 0 or idx >= options.size():
+			return
+		_write(key, options[idx])
+		DialogStyles.set_value_text(btn, _option_label(str(d.get("labels", "")), options[idx]))
+		if key == "orientation":
+			project.settings.orient_design()
+			_save()
+			settings_changed.emit()
+			_build_page())
+	dlg.open(GyroLang.t(str(d.label)), items, false)
+
+## Compact value formatting for the button label.
+func _display_value(value: Variant, type: String) -> String:
+	if value is float:
+		var f := float(value)
+		if f == floorf(f):
+			return str(int(f))
+		return str(roundf(f * 100.0) / 100.0)
+	if type == "int":
+		return str(int(_num(value)))
+	return str(value)
+
+## Raw pixels: GyroUI.sz() clamps to 26px, which turned every 4px gap into 26.
 func _spacer(h: int) -> Control:
 	var c := Control.new()
-	c.custom_minimum_size = Vector2(0, GyroUI.sz(h))
+	c.custom_minimum_size = Vector2(0, maxf(0.0, float(h) * GyroUI.ui_scale))
 	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return c
 

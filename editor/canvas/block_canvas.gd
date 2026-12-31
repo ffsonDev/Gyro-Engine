@@ -119,6 +119,9 @@ func _ready() -> void:
 	_build_fab()
 	if _editor.menus != null and _editor.menus.palette != null:
 		_editor.menus.palette.visibility_changed.connect(_sync_palette_fab)
+	# Any modal (node dialog, search, vars...) hides the palette FAB.
+	DialogService.watch(_sync_palette_fab)
+	tree_exiting.connect(func(): DialogService.unwatch(_sync_palette_fab))
 	_sync_palette_fab()
 	resized.connect(_on_resized)
 	_apply_transform()
@@ -255,7 +258,7 @@ func _sync_palette_fab() -> void:
 	if _fab == null or not is_instance_valid(_fab):
 		return
 	var open := _editor != null and _editor.menus != null and _editor.menus.palette != null and _editor.menus.palette.visible
-	_fab.visible = not open
+	_fab.visible = not open and not DialogService.is_open()
 
 #endregion
 
@@ -452,6 +455,8 @@ func _finish_drag() -> void:
 func _process(delta: float) -> void:
 	if _editor == null or _editor.drag_drop == null:
 		return
+	if DialogService.is_open():
+		return
 	var dd := _editor.drag_drop
 	if dd.dragging and not _drag_seen:
 		_drag_seen = true
@@ -508,7 +513,7 @@ func _over_popups(pos: Vector2) -> bool:
 		return true
 	if m.color_picker_overlay.visible and m.color_picker_overlay.get_global_rect().has_point(pos):
 		return true
-	if _editor.vars_dialog != null and _editor.vars_dialog.overlay != null and _editor.vars_dialog.overlay.visible:
+	if _editor.vars_dialog != null and _editor.vars_dialog.is_open():
 		return true
 	if _editor._menu_overlay != null and is_instance_valid(_editor._menu_overlay) and _editor._menu_overlay.visible:
 		return true
@@ -518,6 +523,9 @@ func _over_popups(pos: Vector2) -> bool:
 
 func _input(event: InputEvent) -> void:
 	if not is_visible_in_tree() or _editor == null:
+		return
+	# A modal owns the pointer: never start a pan/pinch behind it.
+	if DialogService.is_open():
 		return
 	if event is InputEventScreenTouch and not (event as InputEventScreenTouch).pressed:
 		_touches.erase((event as InputEventScreenTouch).index)

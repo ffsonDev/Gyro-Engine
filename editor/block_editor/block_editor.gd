@@ -106,15 +106,11 @@ func _init_components() -> void:
 	undo_redo.setup(_snapshot, _restore)
 	save_mgr = SaveManager.new()
 	save_mgr.setup(self, _do_save)
+	# Self-contained BaseDialog: registers with DialogService, so the canvas
+	# and touch scrollers stand down while it is open.
 	vars_dialog = VarsDialog.new()
-	vars_dialog.setup(
-		%VarsOverlay, %VarsPanel, %VarsList, %VarNameEdit,
-		%VarAddButton, %VarsTitle, %VarsCloseButton,
-		%VarsRenameButton, %VarsDeleteButton
-	)
-	var vars_ts := GyroTouchScroll.new()
-	add_child(vars_ts)
-	vars_ts.setup(%VarsList)
+	vars_dialog.free_on_close = false
+	add_child(vars_dialog)
 	expr_editor = EXPR_SCENE.instantiate()
 	add_child(expr_editor)
 	expr_editor.accepted.connect(_on_expr_accepted)
@@ -172,6 +168,8 @@ func _connect_signals() -> void:
 #region Input & per-frame drag servicing
 
 func _input(event: InputEvent) -> void:
+	if DialogService.is_open():
+		return
 	if drag_drop.dragging and (event is InputEventMouse or event is InputEventScreenTouch or event is InputEventScreenDrag):
 		drag_drop.pointer = event.position
 	if drag_drop.dragging:
@@ -245,7 +243,7 @@ func _open_block_menu(kind: String, resource: Variant, rule: GyroEventRule) -> v
 	if fav_kind != "":
 		var fav_type := _favorite_type(kind, resource)
 		var starred := GyroFavorites.has(fav_kind, fav_type)
-		var fav_btn := DialogStyles.menu_item(("★  " if starred else "☆  ") + (GyroLang.t("fav_remove") if starred else GyroLang.t("fav_add")))
+		var fav_btn := DialogStyles.menu_item(GyroLang.t("fav_remove") if starred else GyroLang.t("fav_add"))
 		fav_btn.pressed.connect(func():
 			_close_block_menu()
 			GyroFavorites.toggle(fav_kind, fav_type)
@@ -705,7 +703,7 @@ func _vibrate(ms: int) -> void:
 #region Keyboard, back & lifecycle
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	if not is_visible_in_tree():
+	if not is_visible_in_tree() or DialogService.is_open():
 		return
 	if event.pressed and event.keycode == KEY_ESCAPE:
 		_on_back()

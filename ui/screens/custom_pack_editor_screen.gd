@@ -8,8 +8,10 @@ signal changed
 var project: GyroProject
 var pack: GyroCustomPack
 var save_path := ""
-var name_edit: LineEdit
-var author_edit: LineEdit
+var name_btn: Button
+var author_btn: Button
+var _pack_name := ""
+var _pack_author := ""
 var list_vbox: VBoxContainer
 var add_btn: Button
 var export_btn: Button
@@ -53,12 +55,18 @@ func _ready() -> void:
 		_open_gear()
 	)
 	header.add_child(gear_btn)
-	name_edit = LineEdit.new()
-	name_edit.placeholder_text = GyroLang.t("custom_pack")
-	root.add_child(name_edit)
-	author_edit = LineEdit.new()
-	author_edit.placeholder_text = GyroLang.t("custom_author")
-	root.add_child(author_edit)
+	root.add_child(DialogStyles.caption(GyroLang.t("custom_pack")))
+	name_btn = DialogStyles.value_field("", "none")
+	name_btn.pressed.connect(func(): _ask("custom_pack", _pack_name, func(t: String):
+		_pack_name = t
+		DialogStyles.set_value_text(name_btn, t)))
+	root.add_child(name_btn)
+	root.add_child(DialogStyles.caption(GyroLang.t("custom_author")))
+	author_btn = DialogStyles.value_field("", "none")
+	author_btn.pressed.connect(func(): _ask("custom_author", _pack_author, func(t: String):
+		_pack_author = t
+		DialogStyles.set_value_text(author_btn, t)))
+	root.add_child(author_btn)
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -285,9 +293,24 @@ func setup(proj: GyroProject, pk: GyroCustomPack, path: String) -> void:
 	pack = pk
 	save_path = path
 	if pack != null:
-		name_edit.text = pack.pack_name
-		author_edit.text = pack.author
+		_pack_name = pack.pack_name
+		_pack_author = pack.author
+		DialogStyles.set_value_text(name_btn, _pack_name)
+		DialogStyles.set_value_text(author_btn, _pack_author)
 	_refresh_list()
+
+## Shared text prompt for the pack identity fields.
+func _ask(label_key: String, initial: String, on_ok: Callable) -> void:
+	var dlg := preload("res://ui/components/gyro_input_dialog.tscn").instantiate()
+	dlg.free_on_close = true
+	add_child(dlg)
+	dlg.confirmed_text.connect(func(t: String):
+		var clean := GyroUI.sanitize_name(t)
+		if GyroUI.is_bad_name(clean):
+			GyroUI.alert(self, GyroLang.t("error"), GyroLang.t("enter_correct_name"))
+			return
+		on_ok.call(clean))
+	dlg.open(GyroLang.t(label_key), GyroLang.t("name_placeholder"), initial)
 
 func _refresh_list() -> void:
 	GyroUI.clear_children(list_vbox)
@@ -326,9 +349,9 @@ func _refresh_list() -> void:
 func _commit() -> void:
 	if pack == null:
 		return
-	var clean := GyroUI.sanitize_name(name_edit.text)
+	var clean := GyroUI.sanitize_name(_pack_name)
 	pack.pack_name = clean if not GyroUI.is_bad_name(clean) else pack.pack_name
-	pack.author = author_edit.text
+	pack.author = _pack_author
 	_save()
 
 func _save() -> void:

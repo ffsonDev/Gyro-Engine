@@ -56,17 +56,19 @@ static func keyboard_height() -> float:
 ## centre the panel in the free space above the keyboard. When the
 ## content cannot fit there, fall back to TOP so subclasses can clamp their
 ## scroll areas via available_height(reserve, kb).
-static func place_above_keyboard(panel: Control, base_width: float, kb: float) -> void:
+static func place_above_keyboard(panel: Control, base_width: float, kb: float, max_width := 0.0) -> void:
 	if panel == null:
 		return
 	if kb <= 0.0:
-		place(panel, base_width, Placement.CENTER)
+		place(panel, base_width, Placement.CENTER, max_width)
 		return
 	var free_h := GyroUI.viewport_size.y - kb - KEYBOARD_GAP
 	if panel.get_combined_minimum_size().y > free_h - MARGIN:
-		place(panel, base_width, Placement.TOP)
+		place(panel, base_width, Placement.TOP, max_width)
 		return
 	var w := width(base_width)
+	if max_width > 0.0:
+		w = minf(w, maxf(MIN_WIDTH, max_width))
 	panel.custom_minimum_size.x = w
 	panel.anchor_left = 0.5
 	panel.anchor_right = 0.5
@@ -97,10 +99,12 @@ static func pivot(panel: Control) -> Vector2:
 ## Applies width, anchors and offsets for the requested placement.
 ## Note: size_flags only matter when the panel lives inside a container; for
 ## the usual full-rect parent they are inert but kept for consistency.
-static func place(panel: Control, base_width: float, placement := Placement.TOP) -> void:
+static func place(panel: Control, base_width: float, placement := Placement.TOP, max_width := 0.0) -> void:
 	if panel == null:
 		return
 	var w := width(base_width)
+	if max_width > 0.0:
+		w = minf(w, maxf(MIN_WIDTH, max_width))
 	panel.custom_minimum_size.x = w
 	panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	match placement:

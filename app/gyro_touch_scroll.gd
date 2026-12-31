@@ -91,6 +91,10 @@ func _input(event: InputEvent) -> void:
 func _allowed() -> bool:
 	if scroll != null and scroll.get_meta("gyro_layout_blocked", false):
 		return false
+	# Only the top-most dialog may scroll; everything behind it is inert.
+	var top := DialogService.top()
+	if top != null and not top.is_ancestor_of(self):
+		return false
 	if gate.is_valid():
 		return bool(gate.call())
 	return true

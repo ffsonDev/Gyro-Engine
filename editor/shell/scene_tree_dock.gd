@@ -11,7 +11,7 @@ signal node_selected(node: GyroSceneNode)
 signal node_activated(node: GyroSceneNode)
 signal node_menu_requested(node: GyroSceneNode)
 signal node_props_changed(node: GyroSceneNode)
-## Emitted before the quick-fix toggles write a prop (undo pre-snapshot).
+## Pre-edit snapshot hook (quick-fix toggles write props directly).
 signal node_props_about_to_change(node: GyroSceneNode)
 signal node_reparent_requested(node: GyroSceneNode, parent: GyroSceneNode)
 ## Emitted by the empty-scene panel when the user picks a root type.
@@ -104,6 +104,7 @@ func rebuild() -> void:
 	GyroUI.clear_children(_list)
 	_rows.clear()
 	_indicator.visible = false
+	set_menu_enabled(_selected != null)
 	if _scene == null or _scene.root == null:
 		return
 	# Untyped root: offer the root-type choice instead of the tree.
@@ -267,6 +268,7 @@ func _build_row(node: GyroSceneNode, depth: int) -> void:
 	btn.gui_input.connect(func(e: InputEvent):
 		if e is InputEventMouseButton and (e as InputEventMouseButton).pressed and (e as InputEventMouseButton).button_index == MOUSE_BUTTON_RIGHT:
 			_selected = node
+			set_menu_enabled(true)
 			node_menu_requested.emit(node)
 	)
 	GyroUI.attach_drag(btn, func(): _start_drag(node, row), 24.0)
